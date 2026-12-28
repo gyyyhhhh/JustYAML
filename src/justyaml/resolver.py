@@ -32,6 +32,7 @@ FLOAT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
 INFINITY = re.compile(r"[-+]?\.(?:inf|Inf|INF)")
 WHOLE = re.compile(r"[+-]?[0-9]+\.0+")
 NAN = {".nan", ".NaN", ".NAN"}
+CORE_START = "+-.0123456789~tTfFnN"
 CORE_TAGS = {"int", "bool", "float", "str", "null", "map", "seq"}
 
 
@@ -43,10 +44,20 @@ def _core_tag(node: Node) -> str:
 def scalar(node: Node, text: str, *, preserve_floats: bool = True) -> Scalar:
     """Resolve a scalar without interpreting names outside the Core schema."""
     s = node.value
+    if not node.tag:
+        if node.style != ":" or (s and s[0] not in CORE_START):
+            return s
+        if s and s[0] in "0123456789" and s.isascii() and s.isdigit() and len(s) <= 640:
+            return int(s)
+        if s in BOOLEANS:
+            return BOOLEANS[s]
+    return _resolve_scalar(node, text, preserve_floats)
+
+
+def _resolve_scalar(node: Node, text: str, preserve_floats: bool) -> Scalar:
+    s = node.value
     tag = _core_tag(node) if node.tag else ""
-    if tag == "str" or (
-        not tag and (node.style != ":" or (s and s[0] not in "+-.0123456789~tTfFnN"))
-    ):
+    if tag == "str":
         return s
     if tag in ("", "null") and s in NULL:
         return None
@@ -201,18 +212,14 @@ class Resolver:
             raise LimitError("Expanded collection nesting exceeded", self.text, node.start)
         return Resolved(value, 1 + before_children - self.remaining, depth, height)
 
-    def _leaf(self, node: Node) -> Scalar:
-        """An unanchored leaf costs one node and contributes no alias depth."""
-        self.charge(1, node)
-        return scalar(node, self.text, preserve_floats=self.preserve_floats)
-
     def _sequence(self, node: Node) -> tuple[Value, int, int]:
         depth = 0
         height = int(bool(node.children))
         seq: list[Value] = []
         for child in node.children:
-            if child.kind == "scalar" and not child.anchor:
-                seq.append(self._leaf(child))
+            if child.kind == "scalar" and not child.anchor and self.remaining > 0:
+                self.remaining -= 1
+                seq.append(scalar(child, self.text, preserve_floats=self.preserve_floats))
             else:
                 item = self.resolve(child)
                 depth = max(depth, item.depth)
@@ -227,8 +234,13 @@ class Resolver:
         children = iter(node.children)
         for key in children:
             name: Hashable
-            if key.kind == "scalar" and not key.anchor:
-                name = self._leaf(key)
+            if key.kind == "scalar" and not key.anchor and self.remaining > 0:
+                self.remaining -= 1
+                name = (
+                    key.value
+                    if not key.tag and key.value and key.value[0] not in CORE_START
+                    else scalar(key, self.text, preserve_floats=self.preserve_floats)
+                )
             else:
                 resolved = self.resolve(key)
                 name = hashable(resolved.value)
@@ -237,8 +249,9 @@ class Resolver:
             if self.strict and name in mapping:
                 raise DuplicateKeyError("Duplicate mapping key", self.text, key.start)
             child = next(children)
-            if child.kind == "scalar" and not child.anchor:
-                mapping[name] = self._leaf(child)
+            if child.kind == "scalar" and not child.anchor and self.remaining > 0:
+                self.remaining -= 1
+                mapping[name] = scalar(child, self.text, preserve_floats=self.preserve_floats)
             else:
                 item = self.resolve(child)
                 mapping[name] = item.value

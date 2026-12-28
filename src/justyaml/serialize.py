@@ -8,8 +8,8 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
-from .model import LimitError, Node, YAMLError
-from .resolver import DEFAULT_MAX_NODES, LEGACY, Scalar, scalar
+from .model import LimitError, YAMLError
+from .resolver import BOOLEANS, DEFAULT_MAX_NODES, LEGACY, NULL, Scalar
 from .scanner import MAX_DEPTH
 
 PLAIN = re.compile(r"[A-Za-z_][A-Za-z_0-9./-]*")
@@ -55,7 +55,8 @@ def _encode_string(value: str, style: str, limit: int) -> str:
         style in ("", ":")
         and PLAIN.fullmatch(value)
         and not LEGACY.fullmatch(value)
-        and scalar(Node("scalar", 0, len(value), value, ":"), value) == value
+        and value not in NULL
+        and value not in BOOLEANS
     ):
         return value
     if re.search(r"[\ud800-\udfff]", value):

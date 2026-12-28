@@ -50,6 +50,9 @@ class Source:
 
     def offsets(self, positions: Iterable[int]) -> Iterator[int]:
         """Map ordered source offsets to raw text in one pass over CRLF pairs."""
+        if len(self.raw) == len(self.text):
+            yield from positions
+            return
         shift = 0
         pair = self.raw.find("\r\n")
         for position in positions:

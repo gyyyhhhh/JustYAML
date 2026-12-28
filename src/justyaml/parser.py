@@ -7,9 +7,9 @@ from collections.abc import Iterator
 from typing import Literal
 
 from .block import block_scalar
-from .flow import FlowParser
+from .flow import WORD_LIMIT, WORDS, FlowParser
 from .model import Document, Node
-from .scanner import BREAK, PREFIX, SPACE, Properties
+from .scanner import BREAK, MAX_DEPTH, PREFIX, SPACE, Properties
 
 # A restricted subset of single-line keys. Leave whitespace, properties,
 # multi-line tokens and longer candidates to the full grammar.
@@ -18,6 +18,14 @@ SIMPLE_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,1023}(?=:(?:[ \t\n]|$))"
 # A scalar followed by a sibling cannot fold into the next line. Only
 # take this shortcut when the following indentation is unambiguous.
 SIMPLE_LINE = re.compile(r" ([a-zA-Z0-9_][a-zA-Z0-9_./-]{0,127})\n( *)(?=[^ \t\n#\ufeff])")
+
+# Accept only an unadorned entry whose next physical line is a sibling or
+# dedent. The same length bounds apply as in SIMPLE_KEY and SIMPLE_LINE.
+SIMPLE_ENTRY = re.compile(
+    r"([A-Za-z0-9_][A-Za-z0-9_./-]{0,1023}): ([A-Za-z0-9_][A-Za-z0-9_./-]{0,127}|"
+    + WORDS
+    + r")\n( *)(?=[^ \t\n#\ufeff]|\Z)"
+)
 
 Context = Literal["root", "marker", "item", "value", "explicit"]
 
@@ -106,6 +114,14 @@ class Parser(FlowParser):
         self.count(depth)
         pos = self.i
         if (
+            context == "item"
+            and pos + 1 < self.length
+            and self.text[pos] == " "
+            and SIMPLE_KEY.match(self.text, pos + 1)
+        ):
+            self.i += 1
+            return self.mapping(self.i - self.line, depth, self.i, None)
+        if (
             context == "value"
             and pos + 1 < self.length
             and self.text[pos] == " "
@@ -174,11 +190,12 @@ class Parser(FlowParser):
         if c in "|>":
             scalar = block_scalar(self, parent)
             return self.decorate(scalar, props) if props else scalar
+        if compact and not props and SIMPLE_KEY.match(self.text, start):
+            return self.mapping(indent, depth, start, None)
         key: Node | None = None
         if not sequence and not (c == "?" and self.indicator("?")):
-            key = self.atom(parent, depth, False)
-            if props:
-                key = self.decorate(key, props)
+            atom = self.atom(parent, depth, False)
+            key = self.decorate(atom, props) if props else atom
             self.spaces()
             if not self.indicator(":"):
                 self.finish_atom()
@@ -244,18 +261,27 @@ class Parser(FlowParser):
         starts = []
         while True:
             starts.append(self.i if children else start)
-            explicit = first is None and self.text[self.i] == "?" and self.indicator("?")
-            if explicit:
-                self.i += 1
-                key = self.block(indent, "explicit", depth + 1)
-                has_value = self.column() == indent and self.indicator(":")
+            # An implicit key consumes no extra block slot. Reserve room for
+            # the value and its possible children or use the normal checks.
+            if (
+                first is None
+                and depth + 1 < MAX_DEPTH
+                and self.remaining > WORD_LIMIT
+                and (line := SIMPLE_ENTRY.match(self.text, self.i))
+                and (span := line.regs)[3][1] - span[3][0] <= indent
+            ):
+                self.remaining -= 1
+                key = Node("scalar", self.i, span[1][1], line[1], ":")
+                begin, end = span[2]
+                value = (
+                    self.words(begin, end)
+                    if self.text[begin] == "["
+                    else Node("scalar", begin, end, line[2], ":")
+                )
+                self.line, self.i = span[3]
             else:
-                key = first or self._implicit_key(indent, depth)
+                key, value = self._entry(indent, depth, first)
                 first = None
-                if not self.indicator(":"):
-                    self.error("Expected ':' after key")
-                has_value = True
-            value = self._entry_value(key, indent, depth, explicit, has_value)
             children.extend((key, value))
             if (
                 self.boundary()
@@ -269,11 +295,16 @@ class Parser(FlowParser):
             "map", start, children[-1].end, children=tuple(children), entry_starts=tuple(starts)
         )
 
-    def _entry_value(
-        self, key: Node, indent: int, depth: int, explicit: bool, has_value: bool
-    ) -> Node:
-        if not has_value:
-            # Keep the insertion point at the end of an explicit key without a colon.
-            return self.omitted_value(key)
+    def _entry(self, indent: int, depth: int, first: Node | None) -> tuple[Node, Node]:
+        explicit = first is None and self.text[self.i] == "?" and self.indicator("?")
+        if explicit:
+            self.i += 1
+            key = self.block(indent, "explicit", depth + 1)
+            if self.column() != indent or not self.indicator(":"):
+                return key, self.omitted_value(key)
+        else:
+            key = first or self._implicit_key(indent, depth)
+            if not self.indicator(":"):
+                self.error("Expected ':' after key")
         self.i += 1
-        return self.block(indent, "explicit" if explicit else "value", depth + 1)
+        return key, self.block(indent, "explicit" if explicit else "value", depth + 1)

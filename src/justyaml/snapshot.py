@@ -20,6 +20,8 @@ _KeyIndexes = dict[int, dict[Hashable, int]]
 
 def lookup_key(value: Hashable) -> Hashable:
     """Canonical typed scalar or compound key, including NaNs and signed zeros."""
+    if type(value) is str:
+        return value
     if isinstance(value, float):
         return float, value.hex()
     if isinstance(value, tuple):

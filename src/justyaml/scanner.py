@@ -60,8 +60,11 @@ class Properties:
 class Scanner:
     def __init__(self, source: str) -> None:
         self.text = source.replace("\r\n", "\n").replace("\r", "\n")
-        bad = INVALID.search(self.text)
-        if bad:
+        # Single-line ASCII often has no controls at all. A non-printable
+        # result still needs the full YAML character set and exact offset.
+        if not (self.text.isascii() and self.text.isprintable()) and (
+            bad := INVALID.search(self.text)
+        ):
             raise YAMLError("Non-printable character", self.text, bad.start())
         self.i = int(self.text.startswith("\ufeff"))
         self.line = self.i

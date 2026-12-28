@@ -6,11 +6,20 @@ import re
 from dataclasses import replace
 
 from .model import Node
-from .scanner import BREAK, FLOW, Properties, Scanner
+from .scanner import BREAK, FLOW, MAX_DEPTH, Properties, Scanner
 
 # These tokens end immediately before a flow separator. All other spellings
 # go through the general scalar scanner and separation checks.
-SIMPLE_ITEM = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,127}(?=[,\]}]|:[ \t\n,\[\]{}])")
+_WORD = r"[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,127}"
+SIMPLE_ITEM = re.compile(_WORD + r"(?=[,\]}]|:[ \t\n,\[\]{}])")
+
+
+# Bounded runs make the split and the regex's backtracking stack finite.
+WORD_LIMIT = 2048
+WORDS = r"\[" + _WORD + r"(?:, " + _WORD + r"){0," + str(WORD_LIMIT - 1) + r"}\]"
+_SIMPLE_SEQUENCE = re.compile(WORDS)
+_VALUE = _WORD + "|" + WORDS + r"|'[^'\n]{0,128}'"
+_PAIR = re.compile(r"(" + _WORD + r"): (" + _VALUE + r")(?=[,}])")
 
 
 class FlowParser(Scanner):
@@ -123,20 +132,69 @@ class FlowParser(Scanner):
             )
         return key, value
 
+    def words(self, begin: int, end: int) -> Node:
+        """Build a complete flat sequence using already-checked comma-space separators."""
+        entries = []
+        starts = []
+        pos = begin + 1
+        for word in self.text[pos : end - 1].split(", "):
+            starts.append(pos)
+            stop = pos + len(word)
+            entries.append(Node("scalar", pos, stop, word, ":"))
+            pos = stop + 2
+        self.remaining -= len(entries)
+        return Node(
+            "seq", begin, end, style="[]", children=tuple(entries), entry_starts=tuple(starts)
+        )
+
+    def _simple_pair(self, entries: list[Node]) -> bool:
+        match = _PAIR.match(self.text, self.i)
+        if not match:
+            return False
+        _, (_, colon), (begin, end) = match.regs
+        entries.append(Node("scalar", self.i, colon, match[1], ":"))
+        if self.text[begin] == "[":
+            value = self.words(begin, end)
+        elif self.text[begin] == "'":
+            value = Node("scalar", begin, end, self.text[begin + 1 : end - 1], "'")
+        else:
+            value = Node("scalar", begin, end, match[2], ":")
+        entries.append(value)
+        self.i = end
+        self.remaining -= 2
+        return True
+
     def collection(self, parent: int, depth: int) -> Node:
         begin = self.i
         seq = self.text[begin] == "["
+        if (
+            seq
+            and depth < MAX_DEPTH
+            and self.remaining >= WORD_LIMIT
+            and (run := _SIMPLE_SEQUENCE.match(self.text, begin))
+        ):
+            self.i = run.end()
+            return self.words(begin, self.i)
+        return self._entries(parent, depth, begin, seq)
+
+    def _entries(self, parent: int, depth: int, begin: int, seq: bool) -> Node:
         closing = "]" if seq else "}"
         self.i += 1
         self.gap(parent)
         entries: list[Node] = []
-        starts = []
+        starts: list[int] = []
         text = self.text
         while text[self.i] != closing:
             if text[self.i] in ",]}":
                 self.error("Missing entry or mismatched closing delimiter")
             starts.append(self.i)
-            entries.extend(self.flow_entry(parent, depth + 1, seq))
+            if (
+                seq
+                or depth + 1 >= MAX_DEPTH
+                or self.remaining < WORD_LIMIT + 2
+                or not self._simple_pair(entries)
+            ):
+                entries.extend(self.flow_entry(parent, depth + 1, seq))
             if text[self.i] == closing:
                 break
             if text[self.i] != ",":
