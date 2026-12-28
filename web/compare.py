@@ -1,6 +1,7 @@
 """Bounded conversions for the browser worker. No application constructors."""
 
 import base64
+import datetime as _datetime
 import json
 import math
 import re
@@ -10,6 +11,15 @@ import justyaml
 from justyaml.scanner import decode, encoding
 
 MISSING = object()
+
+
+class TypedText(str):
+    """JSON-compatible text that retains the source scalar's semantic type."""
+
+    def __new__(cls, value, value_kind):
+        result = str.__new__(cls, value)
+        result.value_kind = value_kind
+        return result
 
 
 class Projection:
@@ -57,6 +67,12 @@ class Projection:
             return result
         if isinstance(obj, float) and not math.isfinite(obj):
             return str(obj)
+        if isinstance(obj, _datetime.datetime):
+            return TypedText(self.charge(obj.isoformat()), "datetime")
+        if isinstance(obj, _datetime.date):
+            return TypedText(self.charge(obj.isoformat()), "date")
+        if isinstance(obj, bytes):
+            return TypedText(self.charge(base64.b64encode(obj).decode("ascii")), "bytes")
         if isinstance(obj, (int, float, type(None))):
             return obj
         return self.charge(str(obj))
@@ -67,6 +83,8 @@ def as_json(value):
 
 
 def kind(value):
+    if isinstance(value, TypedText):
+        return value.value_kind
     return {
         bool: "boolean",
         int: "number",

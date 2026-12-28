@@ -63,6 +63,10 @@ __all__ = [
 _Default = TypeVar("_Default")
 
 
+class _EmptyStreamError(YAMLError, IndexError):
+    """Retain compatibility with callers catching a missing document by index."""
+
+
 class _NoDefault:
     """Distinguish an omitted fallback from an explicit null."""
 
@@ -88,6 +92,22 @@ def encode(value: Scalar, style: str = "") -> str:
 def dump(value: object, *, style: Style = "flow", indent: int = 2, sort_keys: bool = False) -> str:
     """Serialize one value with a final LF, optionally in indented block style."""
     return serialize.dump(value, encode, MAX_SIZE, style, indent, sort_keys)
+
+
+def _lookup_key(value: Hashable) -> Hashable:
+    """Canonical typed scalar or compound key, including NaNs and signed zeros."""
+    if isinstance(value, float):
+        return float, value.hex()
+    if isinstance(value, tuple):
+        return tuple, tuple(map(_lookup_key, value))
+    if isinstance(value, frozenset):
+        return frozenset, frozenset(map(_lookup_key, value))
+    return type(value), value
+
+
+def _canonical(key: Hashable) -> Hashable:
+    # Resolver always uses math.nan, which also permits normal dict lookup.
+    return math.nan if isinstance(key, float) and math.isnan(key) else key
 
 
 class Stream:
@@ -168,7 +188,7 @@ class Stream:
             for i in range(0, len(node.children), 2):
                 key = node.children[i]
                 if key.kind == "scalar":
-                    keys.setdefault(scalar(key, self.text), i)
+                    keys.setdefault(_lookup_key(scalar(key, self.text, preserve_floats=False)), i)
             self._indexes[id(node)] = keys
         return self._indexes[id(node)]
 
@@ -181,7 +201,7 @@ class Stream:
                     raise TypeError("A sequence index must be an integer")
                 node = node.children[part]
             elif node.kind == "map":
-                index = self._key_index(node)[part]
+                index = self._key_index(node)[_lookup_key(part)]
                 child = node.children[index + 1]
                 # With no colon, the zero-width value touches the end of the key.
                 if child.start == node.children[index].end:
@@ -209,6 +229,7 @@ class Stream:
         default: _Default | _NoDefault = _MISSING,
         *,
         document: int = 0,
+        preserve_floats: bool = False,
     ) -> Value | _Default:
         """Resolve the selected value. Without a default, missing paths raise."""
         try:
@@ -217,9 +238,16 @@ class Stream:
             if isinstance(default, _NoDefault):
                 raise
             return default
-        return query.read(self.text, self.documents[document].root, node)
+        return query.read(
+            self.text, self.documents[document].root, node, preserve_floats=preserve_floats
+        )
+
+    def _require_document(self) -> None:
+        if not self.documents:
+            raise _EmptyStreamError("Cannot edit an empty stream")
 
     def _locate(self, path: Sequence[Hashable], document: int) -> tuple[Node, Node | None]:
+        self._require_document()
         node, omitted_in = self._walk(path, document)
         if node.kind != "scalar":
             raise YAMLError("Only direct scalar values can be edited", self.text, node.start)
@@ -263,17 +291,34 @@ class Stream:
         self.set_many([(path, value)], document=document)
 
     def add(
-        self, path: Sequence[Hashable], value: Value, *, document: int = 0, style: Style = "flow"
+        self,
+        path: Sequence[Hashable],
+        value: Value,
+        *,
+        document: int = 0,
+        style: Style = "flow",
+        indent: int | None = None,
     ) -> None:
         """Add a new mapping key or insert before a sequence index (length appends)."""
         serialize.check_style(style)
-        self._change(tuple(path), document, value, insert=True, style=style)
+        if indent is not None:
+            serialize.check_indent(indent)
+        self._change(tuple(path), document, value, insert=True, style=style, indent=indent)
 
     def replace(
-        self, path: Sequence[Hashable], value: Value, *, document: int = 0, style: Style = "flow"
+        self,
+        path: Sequence[Hashable],
+        value: Value,
+        *,
+        document: int = 0,
+        style: Style = "flow",
+        indent: int | None = None,
     ) -> None:
         """Replace a direct scalar, reference or collection without moving its key."""
         serialize.check_style(style)
+        if indent is not None:
+            serialize.check_indent(indent)
+        self._require_document()
         parts = tuple(path)
         original = self.documents
         node, omitted = self._walk(parts, document)
@@ -285,9 +330,16 @@ class Stream:
         )
         start, end = self._source.offsets((node.start, node.end))
         if block:
-            span = self._block_span(node, parent, omitted, start, end, value)
+            step = indent or layout.indent_step(self.text, node, parent)
+            span = self._block_span(
+                node, parent, omitted, start, end, value, step, indent is not None
+            )
         else:
-            token = _token(value) if isinstance(value, (list, dict)) else encode(value, node.style)
+            token = (
+                _token(value)
+                if isinstance(value, (list, dict, tuple, frozenset))
+                else encode(value, node.style)
+            )
             if node.indentless:
                 token = "  " + token
             span = self._source.span(node, omitted, start, end, token)
@@ -306,15 +358,22 @@ class Stream:
         start: int,
         end: int,
         value: Value,
+        step: int,
+        explicit: bool,
     ) -> tuple[int, int, str]:
         newline = self._source.newline_at(start)
         if omitted:
-            column = layout.column(self.text, omitted) + 2
-            token = newline + " " * column + _token(value, column, "block").replace("\n", newline)
+            column = layout.column(self.text, omitted) + step
+            token = (
+                newline + " " * column + _token(value, column, "block", step).replace("\n", newline)
+            )
             return self._source.span(node, omitted, start, end, token)
-        column, inline = layout.placement(self.text, node, parent)
-        extra = "  " if node.indentless and not isinstance(value, list) else ""
-        token = extra + _token(value, column + len(extra), "block").replace("\n", newline)
+        column, inline = layout.placement(self.text, node, parent, step)
+        if explicit and parent and not inline and layout.own_line(self.text, node):
+            column = layout.column(self.text, parent) + step
+        elif node.indentless and not isinstance(value, list):
+            column += step
+        token = _token(value, column, "block", step).replace("\n", newline)
         if not inline:
             start, end, token = self._source.span(node, None, start, end, token)
             # A tab can separate a scalar or flow collection from the dash,
@@ -322,7 +381,8 @@ class Stream:
             left = start
             while left and self._source.raw[left - 1] in " \t":
                 left -= 1
-            return left, end, " " * (start - left) + token
+            width = start - left + column - layout.column(self.text, node)
+            return left, end, " " * (width - int(node.start == node.end)) + token
         # Keep an inline comment on the owning key or marker, above the new body.
         start, end, header, tail = inline_trivia(self._source.raw, node, start, end)
         return start, end, header + newline + " " * column + token + tail
@@ -333,6 +393,7 @@ class Stream:
 
     def rename(self, path: Sequence[Hashable], new_key: Scalar, *, document: int = 0) -> None:
         """Rename one scalar key, preserving its mapping position and value syntax."""
+        self._require_document()
         parts = tuple(path)
         if not parts:
             raise YAMLError("A mapping key needs a nonempty path")
@@ -340,7 +401,7 @@ class Stream:
         parent = self.node(parts[:-1], document=document)
         if parent.kind != "map":
             raise YAMLError("Expected a direct mapping", self.text, parent.start)
-        index = self._key_index(parent)[parts[-1]]
+        index = self._key_index(parent)[_lookup_key(parts[-1])]
         node = parent.children[index]
         _protect_aliases(self.documents[document].root, (node,), self.text)
         start, end = self._source.offsets((node.start, node.end))
@@ -376,7 +437,9 @@ class Stream:
         *,
         insert: bool,
         style: Style = "flow",
+        indent: int | None = None,
     ) -> None:
+        self._require_document()
         if not path:
             raise YAMLError("A collection entry needs a nonempty path")
         original = self.documents
@@ -387,9 +450,13 @@ class Stream:
         # parent and detects changes outside the intended subtree on reload.
         expected = Resolver(self.text).document(self.documents[document])
         collection = _parent(expected, path)
-        key = path[-1]
+        key = _canonical(path[-1])
         if insert:
-            index, token = _insert_entry(collection, key, value, node, self.text, style)
+            step = indent or 2
+            if style == "block" and not node.style and indent is None:
+                parent = self.node(path[:-2], document=document) if len(path) > 1 else None
+                step = layout.indent_step(self.text, node, parent)
+            index, token = _insert_entry(collection, key, value, node, self.text, style, step)
             changes = layout.insert(self.text, node, index, token)
         else:
             index = _remove_entry(collection, key, node)
@@ -451,16 +518,29 @@ def _parent(expected: Value, path: tuple[Hashable, ...]) -> _Collection:
         if isinstance(expected, list):
             expected = expected[cast(int, step)]
         else:
-            expected = cast(dict[Hashable, Value], expected)[step]
+            expected = cast(dict[Hashable, Value], expected)[_canonical(step)]
     return cast(_Collection, expected)
 
 
-def _token(value: Value, column: int = 0, style: Style = "flow") -> str:
-    return serialize.dump(value, encode, MAX_SIZE, style, 2, False, column=column)[:-1]
+def _check_edit_value(value: Value) -> None:
+    """Only call after the writer has bounded recursion and expansion."""
+    if isinstance(value, (tuple, frozenset)):
+        raise TypeError("Stream values must use lists and mappings")
+    if isinstance(value, (list, dict)):
+        for child in value if isinstance(value, list) else value.values():
+            _check_edit_value(child)
+
+
+def _token(value: Value, column: int = 0, style: Style = "flow", step: int = 2) -> str:
+    if column > MAX_SIZE:
+        raise LimitError("Output size limit exceeded")
+    token = serialize.dump(value, encode, MAX_SIZE, style, step, False, column=column)
+    _check_edit_value(value)
+    return token[:-1]
 
 
 def _insert_entry(
-    parent: _Collection, key: Hashable, value: Value, node: Node, text: str, style: Style
+    parent: _Collection, key: Hashable, value: Value, node: Node, text: str, style: Style, step: int
 ) -> tuple[int, str]:
     block = style == "block" and not node.style
     if isinstance(parent, list):
@@ -469,7 +549,9 @@ def _insert_entry(
         if not 0 <= key <= len(parent):
             raise IndexError(key)
         parent.insert(key, value)
-        token = _token(value, layout.column(text, node) + 2, "block") if block else _token(value)
+        token = (
+            _token(value, layout.column(text, node) + 2, "block", step) if block else _token(value)
+        )
         return key, token
     if key in parent:
         raise DuplicateKeyError("Duplicate mapping key", text, node.start)
@@ -477,7 +559,7 @@ def _insert_entry(
         raise TypeError("A new mapping key must be a scalar")
     parent[key] = value
     if block:
-        token = _token({key: value}, layout.column(text, node), "block")
+        token = _token({key: value}, layout.column(text, node), "block", step)
     else:
         token = encode(key) + ": " + _token(value)
     return len(node.entry_starts), token
@@ -492,7 +574,7 @@ def _remove_entry(parent: _Collection, key: Hashable, node: Node) -> int:
     # The validated mapping is in source order. Match dictionary semantics
     # even for a NaN key, which is unequal to itself.
     for index, item in enumerate(parent):
-        if (item is key or item == key) and node.children[2 * index].kind == "scalar":
+        if _lookup_key(item) == _lookup_key(key) and node.children[2 * index].kind == "scalar":
             del parent[key]
             return index
     raise KeyError(key)
@@ -525,7 +607,12 @@ def _same(left: Value, right: Value) -> bool:
     if isinstance(left, list) and isinstance(right, list):
         return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right))
     if isinstance(left, dict) and isinstance(right, dict):
-        return left.keys() == right.keys() and all(_same(v, right[k]) for k, v in left.items())
+        indexed = {_lookup_key(k): value for k, value in right.items()}
+        return len(left) == len(right) == len(indexed) and all(
+            key in indexed and _same(value, indexed.pop(key))
+            for k, value in left.items()
+            for key in (_lookup_key(k),)
+        )
     if isinstance(left, float) and isinstance(right, float):
         return left.hex() == right.hex()
     return type(left) is type(right) and left == right

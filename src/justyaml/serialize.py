@@ -68,6 +68,11 @@ def check_style(style: Style) -> None:
         raise ValueError("style must be 'flow' or 'block'")
 
 
+def check_indent(indent: int) -> None:
+    if type(indent) is not int or indent < 1:
+        raise ValueError("indent must be a positive integer")
+
+
 def block_collection(value: object) -> bool:
     return isinstance(value, (dict, list, tuple, frozenset)) and bool(value)
 
@@ -90,8 +95,7 @@ class Writer:
         style: Style,
     ) -> None:
         check_style(style)
-        if type(indent) is not int or indent < 1:
-            raise ValueError("indent must be a positive integer")
+        check_indent(indent)
         self.encode = encoder
         self.indent = indent
         self.sort_keys = sort_keys

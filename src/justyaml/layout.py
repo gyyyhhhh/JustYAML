@@ -29,7 +29,28 @@ def column(text: str, node: Node) -> int:
     return node.start - _line_start(text, node.start)
 
 
-def placement(text: str, node: Node, parent: Node | None) -> tuple[int, bool]:
+def own_line(text: str, node: Node) -> bool:
+    return not text[_line_start(text, node.start) : node.start].strip(" ")
+
+
+def indent_step(text: str, node: Node, parent: Node | None = None) -> int:
+    """Use a real block boundary, ignoring inline values, comments and literal bodies."""
+    if parent and own_line(text, node) and column(text, node) > column(text, parent):
+        return column(text, node) - column(text, parent)
+    container = parent or node
+    base = column(text, container)
+    for child in container.children:
+        if (
+            child.children
+            and not child.style
+            and own_line(text, child)
+            and column(text, child) > base
+        ):
+            return column(text, child) - base
+    return 2
+
+
+def placement(text: str, node: Node, parent: Node | None, step: int) -> tuple[int, bool]:
     """Choose a block column and whether the first token must move down a line."""
     left = _line_start(text, node.start)
     prefix = text[left : node.start].rstrip(" \t")
@@ -43,7 +64,7 @@ def placement(text: str, node: Node, parent: Node | None) -> tuple[int, bool]:
         # A zero-width item sits at the dash. Its inserted space shifts the
         # first token one column to the right, as on every continuation line.
         return node.start - left + int(node.start == node.end), False
-    return (column(text, parent) + 2 if parent else 0), True
+    return (column(text, parent) + step if parent else 0), True
 
 
 def _after_line(text: str, end: int) -> int:

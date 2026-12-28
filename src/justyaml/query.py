@@ -23,8 +23,8 @@ def _bindings(root: Node) -> dict[int, Node]:
 
 
 class _Selection(Resolver):
-    def __init__(self, text: str, root: Node) -> None:
-        super().__init__(text)
+    def __init__(self, text: str, root: Node, preserve_floats: bool = False) -> None:
+        super().__init__(text, preserve_floats=preserve_floats)
         self.root = root
         self.targets: dict[int, Node] | None = None
         self.memo: dict[int, Resolved | None] = {}
@@ -65,7 +65,7 @@ class _Selection(Resolver):
         return Resolved(item.value, item.weight, item.depth + 1, item.height)
 
 
-def read(text: str, root: Node, node: Node) -> Value:
+def read(text: str, root: Node, node: Node, *, preserve_floats: bool = False) -> Value:
     if node.kind == "scalar":
-        return scalar(node, text, preserve_floats=False)
-    return _Selection(text, root).resolve(node).value
+        return scalar(node, text, preserve_floats=preserve_floats)
+    return _Selection(text, root, preserve_floats=preserve_floats).resolve(node).value
