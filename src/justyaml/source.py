@@ -71,18 +71,24 @@ class Source:
         if omitted_in is not None:
             token = (":" if token.startswith(("\r", "\n")) else ": ") + token
             if omitted_in.style != "{}":
-                # Explicit block keys take a value indicator on a separate line.
-                _, column = location(self.text, omitted_in.start)
-                if self.text[node.start - 1] == "\n":
-                    start -= 2 if self.raw.endswith("\r\n", 0, start) else 1
-                line_end = BREAKS.search(self.raw, start)
-                start = end = line_end.start() if line_end else len(self.raw)
-                newline = line_end or BREAKS.search(self.raw)
-                token = (newline[0] if newline else "\n") + " " * (column - 1) + token
+                return self._explicit_value(node, omitted_in, start, token)
         elif start == end:
             token = " " + token
         elif node.style in ("|", ">"):
             token += _block_suffix(self.raw[start:end])
         elif self.text[node.end - 1] == "\n":
             end -= 2 if self.raw.endswith("\r\n", 0, end) else 1
+        return start, end, token
+
+    def _explicit_value(
+        self, node: Node, omitted_in: Node, start: int, token: str
+    ) -> tuple[int, int, str]:
+        # Explicit block keys take a value indicator on a separate line.
+        _, column = location(self.text, omitted_in.start)
+        if self.text[node.start - 1] == "\n":
+            start -= 2 if self.raw.endswith("\r\n", 0, start) else 1
+        line_end = BREAKS.search(self.raw, start)
+        start = end = line_end.start() if line_end else len(self.raw)
+        newline = line_end or BREAKS.search(self.raw)
+        token = (newline[0] if newline else "\n") + " " * (column - 1) + token
         return start, end, token

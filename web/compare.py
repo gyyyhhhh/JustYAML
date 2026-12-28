@@ -65,6 +65,9 @@ class Projection:
                 result = self.mapping(obj, depth)
             self.active.remove(owner)
             return result
+        return self.scalar(obj)
+
+    def scalar(self, obj):
         if isinstance(obj, float) and not math.isfinite(obj):
             return str(obj)
         if isinstance(obj, _datetime.datetime):
@@ -148,6 +151,10 @@ def present(response):
             if len(rows) < 100:
                 rows.append([label(path), cell(a), cell(b)])
     response.update(rows=rows, count=len(changed))
+    return encode_results(response, changed)
+
+
+def encode_results(response, changed):
     for key in ("justyaml", "pyyaml"):
         if key in response:
             value = response[key]
@@ -170,8 +177,6 @@ def quote_preview(tree):
 
 
 def compare(text):
-    import yaml
-
     response = {}
     try:
         tree = justyaml.parse(text)
@@ -190,12 +195,18 @@ def compare(text):
         if isinstance(exc, justyaml.LimitError):
             response["rightError"] = "Stopped at the playground resource limit"
     if "rightError" not in response:
-        try:
-            result = list(yaml.safe_load_all(text))
-            response["pyyaml"] = as_json(result[0] if len(result) == 1 else result)
-        except (yaml.YAMLError, TypeError, ValueError, RecursionError, OverflowError) as exc:
-            response["rightError"] = str(exc)[:1000]
+        compare_reference(text, response)
     return present(response)
+
+
+def compare_reference(text, response):
+    import yaml
+
+    try:
+        result = list(yaml.safe_load_all(text))
+        response["pyyaml"] = as_json(result[0] if len(result) == 1 else result)
+    except (yaml.YAMLError, TypeError, ValueError, RecursionError, OverflowError) as exc:
+        response["rightError"] = str(exc)[:1000]
 
 
 def compare_file(encoded):

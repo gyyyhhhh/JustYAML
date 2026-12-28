@@ -26,11 +26,13 @@ def join_lines(lines: list[str], folded: bool, final_break: bool, chomp: str) ->
         result.append(line)
         previous = index
     breaks = len(lines) - previous - 1 + int(final_break) - int(previous < 0)
+    return "".join(result) + _trailing(breaks, chomp, previous >= 0)
+
+
+def _trailing(breaks: int, chomp: str, content: bool) -> str:
     if "+" in chomp:
-        result.append("\n" * breaks)
-    elif "-" not in chomp and previous >= 0 and breaks:
-        result.append("\n")
-    return "".join(result)
+        return "\n" * breaks
+    return "\n" if "-" not in chomp and content and breaks else ""
 
 
 def _after_line(scan: Scanner, end: int) -> None:
@@ -38,6 +40,12 @@ def _after_line(scan: Scanner, end: int) -> None:
         scan.next_line(end)
     else:
         scan.i = end
+
+
+def _implicit_indent(scan: Scanner, parent: int, lead: int, spaces: int) -> int:
+    if spaces > parent and lead > spaces:
+        scan.error("Over-indented leading blank line")
+    return max(parent + 1, spaces)
 
 
 def _body(scan: Scanner, parent: int, indent: int | None) -> tuple[list[str], bool]:
@@ -51,9 +59,7 @@ def _body(scan: Scanner, parent: int, indent: int | None) -> tuple[list[str], bo
         spaces = len(raw) - len(raw.lstrip(" "))
         if spaces < len(raw):
             if indent is None:
-                if spaces > parent and lead > spaces:
-                    scan.error("Over-indented leading blank line")
-                indent = max(parent + 1, spaces)
+                indent = _implicit_indent(scan, parent, lead, spaces)
             if spaces < indent:
                 if raw[spaces] == "\t":
                     scan.error("Tab in block scalar indentation")

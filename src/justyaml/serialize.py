@@ -21,14 +21,18 @@ def encode(value: Scalar, style: str, limit: int) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
-        if value.bit_length() > 2100:
-            raise LimitError("Integer too large to emit")
-        return str(value)
+        return _integer_token(value)
     if isinstance(value, float):
         return _float_token(value)
     if not isinstance(value, str):
         raise TypeError("Expected a scalar")
     return _encode_string(value, style, limit)
+
+
+def _integer_token(value: int) -> str:
+    if value.bit_length() > 2100:
+        raise LimitError("Integer too large to emit")
+    return str(value)
 
 
 def _float_token(value: float) -> str:

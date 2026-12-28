@@ -12,6 +12,7 @@ def test_nan_keys_and_type_sensitive_edit_validation():
     tree = justyaml.parse(".nan: 1\n")
     tree.set((float("nan"),), 2)
     assert justyaml.load(tree)[next(iter(justyaml.load(tree)))] == 2
+    assert not justyaml.emitter._same({"a": 1}, {})
     assert not justyaml.emitter._same({1: "x"}, {True: "x"})
     assert justyaml.emitter._same({float("nan"): 1}, {math.nan: 1})
 

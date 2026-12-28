@@ -35,18 +35,21 @@ class Parser(FlowParser):
                     self.error("Invalid or duplicate YAML version")
                 version = True
             elif words[0] == "%TAG":
-                if (
-                    len(words) != 3
-                    or not re.fullmatch("!(?:[a-zA-Z0-9-]*!)?", words[1])
-                    or words[1] in handles
-                ):
-                    self.error("Invalid or duplicate tag directive")
-                handles.add(words[1])
-                self.tags[words[1]] = self.uri(words[2])
+                self._tag_directive(words, handles)
             elif words[0] == "%":
                 self.error("Empty directive name")
             self.i = end
             self.trivia()
+
+    def _tag_directive(self, words: list[str], handles: set[str]) -> None:
+        if (
+            len(words) != 3
+            or not re.fullmatch("!(?:[a-zA-Z0-9-]*!)?", words[1])
+            or words[1] in handles
+        ):
+            self.error("Invalid or duplicate tag directive")
+        handles.add(words[1])
+        self.tags[words[1]] = self.uri(words[2])
 
     def documents(self) -> Iterator[Document]:
         self.trivia()
@@ -109,6 +112,9 @@ class Parser(FlowParser):
             and self.text[pos + 1] not in " \t\n#&!-?"
         ):
             return self._inline_value(parent, depth, pos)
+        return self._block_node(parent, context, depth)
+
+    def _block_node(self, parent: int, context: Context, depth: int) -> Node:
         outer = props = None
         insert = self.i
         text = self.text
@@ -249,12 +255,7 @@ class Parser(FlowParser):
                 if not self.indicator(":"):
                     self.error("Expected ':' after key")
                 has_value = True
-            if has_value:
-                self.i += 1
-                value = self.block(indent, "explicit" if explicit else "value", depth + 1)
-            else:
-                # A key-only entry has no colon. Keep the insertion point at the key.
-                value = self.omitted_value(key)
+            value = self._entry_value(key, indent, depth, explicit, has_value)
             children.extend((key, value))
             if (
                 self.boundary()
@@ -267,3 +268,12 @@ class Parser(FlowParser):
         return Node(
             "map", start, children[-1].end, children=tuple(children), entry_starts=tuple(starts)
         )
+
+    def _entry_value(
+        self, key: Node, indent: int, depth: int, explicit: bool, has_value: bool
+    ) -> Node:
+        if not has_value:
+            # Keep the insertion point at the end of an explicit key without a colon.
+            return self.omitted_value(key)
+        self.i += 1
+        return self.block(indent, "explicit" if explicit else "value", depth + 1)

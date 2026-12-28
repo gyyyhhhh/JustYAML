@@ -136,9 +136,8 @@ class Scanner:
                     assert gap is not None
                     pos = gap.end()
             elif c == "#":
-                pos = text.find("\n", pos)
-                if pos < 0:
-                    pos = length
+                end = text.find("\n", pos)
+                pos = end if end >= 0 else length
             else:
                 break
         self.i = pos
@@ -256,10 +255,9 @@ class Scanner:
                 self.i = self.length
                 self.error("Unclosed quoted scalar")
             c = match[0]
-            if match.start() > self.i:
-                run = self.text[self.i : match.start()]
-                # Trim only literal separation, never a preceding escaped space.
-                parts.append(run.rstrip(SPACE) if c == "\n" else run)
+            run = self.text[self.i : match.start()]
+            # Trim only literal separation, never a preceding escaped space.
+            parts.append(run.rstrip(SPACE) if c == "\n" else run)
             self.i = match.start()
             if c == "\n":
                 parts.append(self.fold(parent))
@@ -323,7 +321,4 @@ class Scanner:
             parts.extend((text[line:end], " " if count == 1 else "\n" * (count - 1)))
         self.i = end
         content = text[line:end]
-        if parts:
-            parts.append(content)
-            content = "".join(parts)
-        return Node("scalar", start, end, content, ":")
+        return Node("scalar", start, end, "".join((*parts, content)) if parts else content, ":")

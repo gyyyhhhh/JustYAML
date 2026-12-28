@@ -52,10 +52,12 @@ def scalar(node: Node, text: str, *, preserve_floats: bool = True) -> Scalar:
         return None
     if tag in ("", "bool") and s in BOOLEANS:
         return BOOLEANS[s]
-    if s and s[0] in "+-.0123456789":
-        number = _number(node, text, tag, preserve_floats)
-        if number is not None:
-            return number
+    if (
+        s
+        and s[0] in "+-.0123456789"
+        and (number := _number(node, text, tag, preserve_floats)) is not None
+    ):
+        return number
     if tag:
         raise YAMLError(f"Invalid !!{tag} scalar", text, node.start)
     return s
