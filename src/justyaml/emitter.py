@@ -174,6 +174,8 @@ class Stream:
         omitted_in = None
         for part in path:
             if node.kind == "seq" and isinstance(part, int):
+                if type(part) is not int:
+                    raise TypeError("A sequence index must be an integer")
                 node = node.children[part]
             elif node.kind == "map":
                 # Index only visited mappings, once per syntax snapshot.
@@ -226,7 +228,13 @@ class Stream:
             sep = re.search(r"[ \t]+#", header)
             if sep:
                 token += header[sep.start() :]
-            trailing = BREAKS.search(body, len(body.rstrip(" \t\r\n")))
+            # An all-blank scalar owns the header break and all indentation.
+            # Only the last physical terminator separates it from the next node.
+            content = body[len(header) :].rstrip(" \t\r\n")
+            if content:
+                trailing = BREAKS.search(body, len(header) + len(content))
+            else:
+                trailing = re.search(r"(?:\r\n?|\n)\Z", body)
             if trailing:
                 token += body[trailing.start() :]
         return start, end, token

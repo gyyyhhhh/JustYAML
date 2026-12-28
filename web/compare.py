@@ -6,8 +6,6 @@ import math
 import re
 from itertools import zip_longest
 
-import yaml
-
 import justyaml
 from justyaml.scanner import decode, encoding
 
@@ -30,25 +28,28 @@ class Projection:
 
     def mapping(self, obj, depth):
         result = {}
-        for key, item in obj.items():
+        pairs = obj.items() if isinstance(obj, dict) else obj
+        for key, item in pairs:
+            key = self.walk(key, depth + 1)
             if not isinstance(key, str):
-                key = json.dumps(self.walk(key, depth + 1), ensure_ascii=False)
+                key = self.charge(json.dumps(key, ensure_ascii=False))
             if key in result:
                 raise ValueError("Keys collide in JSON")
-            self.charge(key)
             result[key] = self.walk(item, depth + 1)
-        return result
+        # A frozen mapping key has no insertion order. Sort after projection,
+        # when all keys have the same type and collisions have been checked.
+        return dict(sorted(result.items())) if isinstance(obj, frozenset) else result
 
     def walk(self, obj, depth=0):
         self.remaining -= 1
         if self.remaining < 0 or depth > 60:
             raise ValueError("Result too large for the playground")
-        if isinstance(obj, (dict, list)):
+        if isinstance(obj, (dict, list, tuple, frozenset)):
             owner = id(obj)
             if owner in self.active:
                 raise ValueError("Recursive alias")
             self.active.add(owner)
-            if isinstance(obj, list):
+            if isinstance(obj, (list, tuple)):
                 result = [self.walk(x, depth + 1) for x in obj]
             else:
                 result = self.mapping(obj, depth)
@@ -147,6 +148,8 @@ def quote_preview(tree):
 
 
 def compare(text):
+    import yaml
+
     response = {}
     try:
         tree = justyaml.parse(text)
