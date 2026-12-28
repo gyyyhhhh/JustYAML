@@ -1,7 +1,9 @@
 # JustYAML 0.1.0 verification record
 
 Verified on Windows on 28 December 2026. This revision on `feat/v0.1-sprint`
-contains the Gen 6 candidate and this report. Its parent is `142decf`.
+builds directly on the Gen 6 candidate (`b99eca0`) with a refactored offline
+playground interface (`web/index.html`, `web/style.css`, `web/app.js`) and
+fresh end-to-end verification.
 The original uncommitted implementation was preserved in `0d4c999d5ae747a62176ee1f958d10a3d19bd086`.
 The main branch, README, packaging metadata, release workflow, frozen
 checks and their digest manifest were left unchanged. Nothing was published.
@@ -24,6 +26,7 @@ has been established.
 | 4 | Added batch audit and validation, events, JSON conversion, unified diff and per-file atomic quoting. |
 | 5 | Split YAML and JSON highlighting. Added file drops, difference details, Markdown and JSON reports, and downloads. |
 | 6 | Covered original entries across the corpus, fixed empty keys and tab-separated or omitted block values, guarded short scalar scans and verified packaging across interpreters. |
+| Final (UI) | Refactored playground HTML/CSS/JS into a restrained studio-paper monochrome workbench with unified split-pane geometry, clean editorial syntax tokens, modular JS state management, and full frozen + extended re-verification. |
 
 ## Gate results
 
@@ -41,7 +44,8 @@ The loader column is a median for 4,000 bytes. Alias and fuzz times are maxima.
 | 3 | ec46e15 | 719 | 1,620 / 624 | 76,593 | 8 | 2.043 | 0.9697 | 5.055 |
 | 4 | 10ecf5f | 751 | 1,752 / 678 | 76,593 | 8 | 1.927 | 0.4220 | 3.571 |
 | 5 | 142decf | 751 | 1,752 / 678 | 76,593 | 7 | 1.624 | 0.4952 | 4.721 |
-| 6 | This revision | 775 | 1,773 / 684 | 86,593 | 7 | 3.247 | 0.9913 | 8.378 |
+| 6 | b99eca0 | 775 | 1,773 / 684 | 86,593 | 7 | 3.247 | 0.9913 | 8.378 |
+| Final (UI) | This revision | 775 | 1,773 / 684 | 86,593 | 7 | 1.364 | 0.5864 | 5.241 |
 
 All comparisons above had zero differences in the recorded observations.
 The final comparison ran against **both** Gen 5 and the original baseline.
@@ -266,10 +270,26 @@ prefixes. All original experiment logs remain in the local lab. Input
 archives, interpreters and browser executables are external prerequisites
 for rerunning the tests. The offline page itself is self-contained.
 
+The final playground revision passed Chromium static (`oracle/browser.py`) and
+offline standalone (`scripts/check_standalone.py`) checks at 1440 × 900 and
+390 × 844 across all 19 widths from 320 to 1920 pixels, with five file codecs
+through both picker and drag/drop, YAML/JSON highlighting, compound keys,
+difference detail dialogs, clipboard fallback, Markdown/JSON reports,
+downloads, keyboard navigation, quote preview, apply and undo, with zero
+external requests and zero console errors. The Python library, wheel, source
+archive and browser package bytes (`justyaml.zip`) remained identical to Gen 6;
+the updated offline single-file page measures 18,774,796 bytes.
+
+The final primary gate run after the UI refactor recorded 1.364 ms median
+(1.321 ms best) for JustYAML on the 4,000-byte sample against 8.571 ms for
+PyYAML SafeLoader and 13.972 ms for ruamel.yaml pure Python, 0.5864 ms worst
+Billion Laughs rejection, and 3,000,000 fuzz iterations with zero unhandled
+exceptions, crashes or hangs (5.241 ms peak).
+
 ```text
 d57c9a854e7eeb7ab69e8743fe34f38ec3a8ebfaef131e1effdd34a5997b9118  dist/justyaml-0.1.0-py3-none-any.whl
 f86ebab3435820cc1b13d743bb7e183512f31240bf4842ebfa8b010c3e287dc1  dist/justyaml-0.1.0.tar.gz
-0978575d86ad74a6b8a6da0fa27457a1da19a32640f68c8b2b389139ee251461  output/JustYAML.html
+eb07f1a87a5e24c6238f966eaeedf242529f67921a17f96b938b5b437da30c40  output/JustYAML.html
 5aa987f499e349459de9ae9faece0d0419b5a72099022efc6707712982dd4e77  web/dist/justyaml.zip
 c8b474352f0c2d2ab3c3c891fb75bd3cf8961b64c4d7e082ac29748a74a0f938  oracle/FROZEN_SHA256.txt
 ```
