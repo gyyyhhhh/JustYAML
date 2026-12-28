@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Kind = Literal["scalar", "alias", "seq", "map"]
@@ -53,6 +53,10 @@ class Node:
     children: tuple[Node, ...] = ()
     anchor: str = ""
     tag: str = ""
+    # One start per collection entry, including a dash, '?' or key properties.
+    # This layout information has no effect on the syntax or event stream.
+    entry_starts: tuple[int, ...] = field(default=(), repr=False, compare=False)
+    indentless: bool = field(default=False, repr=False, compare=False)
 
     def events(self) -> Iterator[str]:
         props = f" &{self.anchor}" if self.anchor else ""

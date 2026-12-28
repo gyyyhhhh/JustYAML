@@ -20,6 +20,8 @@ HEX = re.compile(r"[0-9A-Fa-f]+")
 BAD_PERCENT = re.compile(r"%(?![0-9a-fA-F]{2})")
 PLAIN_STOP = re.compile(r"\n|:(?=[ \t\n]|$)|(?<=[ \t])#")
 FLOW_STOP = re.compile(r"[\n\[\]{},]|:(?=[ \t\n\[\]{},]|$)|(?<=[ \t])#")
+QUOTED_STOP = {"'": re.compile(r"['\n]"), '"': re.compile(r'["\\\n]')}
+SEPARATION = re.compile(r"[ \t\n]+")
 MAX_DEPTH = 100
 MAX_SIZE = 16 * 1024 * 1024
 
@@ -99,21 +101,27 @@ class Scanner:
         return self.peek() == "\0" or self.marker("---") or self.marker("...")
 
     def indicator(self, c: str, flow: bool = False) -> bool:
-        return self.peek() == c and self.peek(1) in (BREAK + FLOW if flow else BREAK)
+        return (
+            self.i < self.length
+            and self.text[self.i] == c
+            and self.peek(1) in (BREAK + FLOW if flow else BREAK)
+        )
 
     def spaces(self) -> None:
-        while self.peek() in SPACE:
-            self.i += 1
+        text, pos = self.text, self.i
+        while pos < self.length and text[pos] in SPACE:
+            pos += 1
+        self.i = pos
 
     def trivia(self) -> None:
         """Consume separation spaces, blank lines and comments."""
-        while True:
-            self.spaces()
-            if self.peek() == "#":
-                self.i = self.line_end()
-            if self.peek() != "\n":
+        while self.i < self.length:
+            gap = SEPARATION.match(self.text, self.i)
+            if gap:
+                self.i = gap.end()
+            if self.i == self.length or self.text[self.i] != "#":
                 return
-            self.i += 1
+            self.i = self.line_end()
 
     def end_line(self) -> None:
         """Consume trailing content after a validated document-end marker."""
@@ -205,48 +213,49 @@ class Scanner:
     def quoted(self, parent: int) -> Node:
         start = self.i
         quote = self.peek()
+        stop = QUOTED_STOP[quote]
         self.i += 1
         parts = []
         while True:
-            c = self.peek()
-            if c == "\0":
+            match = stop.search(self.text, self.i)
+            if not match:
+                self.i = self.length
                 self.error("Unclosed quoted scalar")
-            if c == quote:
-                self.i += 1
-                if quote != "'" or self.peek() != "'":
-                    break
-            elif c == "\\" and quote == '"':
-                self.i += 1
-                parts.append(self.fold(parent, True) if self.peek() == "\n" else self.escape())
-                continue
-            elif c in SPACE:
-                pos = self.i
-                self.spaces()
-                if self.peek() != "\n":
-                    parts.append(self.text[pos : self.i])
-                continue
-            elif c == "\n":
+            c = match[0]
+            if match.start() > self.i:
+                run = self.text[self.i : match.start()]
+                # Trim only literal separation, never a preceding escaped space.
+                parts.append(run.rstrip(SPACE) if c == "\n" else run)
+            self.i = match.start()
+            if c == "\n":
                 parts.append(self.fold(parent))
                 continue
-            parts.append(c)
             self.i += 1
+            if c == quote:
+                if quote != "'" or self.peek() != "'":
+                    break
+                parts.append("'")
+                self.i += 1
+            else:
+                parts.append(self.fold(parent, True) if self.peek() == "\n" else self.escape())
         return Node("scalar", start, self.i, "".join(parts), quote)
 
     def plain(self, parent: int, flow: bool) -> Node:
         start = self.i
-        if self.peek() in ",[]{}#&*!|>'\"%@\x60" or self.indicator("-", flow):
+        lead = self.peek()
+        if lead in ",[]{}#&*!|>'\"%@\x60" or (lead == "-" and self.indicator("-", flow)):
             self.error("Illegal start of plain scalar")
         parts: list[str] = []
+        pattern = FLOW_STOP if flow else PLAIN_STOP
         while True:
             line = self.i
-            stop = (FLOW_STOP if flow else PLAIN_STOP).search(self.text, line)
+            stop = pattern.search(self.text, line)
             self.i = stop.start() if stop else self.length
             content = self.text[line : self.i].rstrip(SPACE)
             if not content:
                 self.error("Expected scalar")
-            parts.append(content)
             end = line + len(content)
-            if self.peek() != "\n":
+            if not stop or stop[0] != "\n":
                 break
             count = 0
             while self.peek() == "\n":
@@ -261,6 +270,9 @@ class Scanner:
                 or self.indicator(":", flow)
             ):
                 break
-            parts.append(" " if count == 1 else "\n" * (count - 1))
+            parts.extend((content, " " if count == 1 else "\n" * (count - 1)))
         self.i = end
-        return Node("scalar", start, end, "".join(parts), ":")
+        if parts:
+            parts.append(content)
+            content = "".join(parts)
+        return Node("scalar", start, end, content, ":")

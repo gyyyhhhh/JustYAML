@@ -17,9 +17,13 @@ let rerun = false;
 let last = null;
 let quote = null;
 let undo = null;
+let file = null, requestedFile = null;
+let revision = 0, requestedRevision = 0;
 const running = get("run");
 const statusEl = get("status");
 const dialog = get("quote-dialog");
+const inspector = get("inspector");
+let issues = [], issueIndex = 0;
 
 function notify(message) {
   const toast = get("toast");
@@ -32,6 +36,7 @@ function state(name, message) {
   statusEl.dataset.state = name;
   statusEl.textContent = message;
   running.disabled = name === "running" || name === "loading";
+  get("open-file").disabled = name !== "ready";
 }
 function fail(message) {
   clearTimeout(timer);
@@ -39,6 +44,7 @@ function fail(message) {
   started = false;
   rerun = false;
   quote = null;
+  inspector.hidden = true;
   get("preview").hidden = true;
   state("error", "Retry with Run");
   get("feedback").textContent = message;
@@ -62,7 +68,22 @@ function start() {
     if (data.started) {
       started = true;
       run();
+    } else if (requestedFile && (data.result.fileError || revision !== requestedRevision)) {
+      // A file chosen before a keyboard edit must never replace newer input.
+      if (data.result.fileError) notify(data.result.fileError);
+      state("ready", "Python ready");
+      rerun = false;
+      run();
     } else {
+      if (requestedFile && requestedFile !== file) {
+        file = requestedFile;
+        file.codec = data.result.codec;
+        undo = null;
+        source.value = pending = data.result.fileText;
+        source.setSelectionRange(0, 0);
+        source.scrollTop = source.scrollLeft = 0;
+        paint();
+      }
       last = pending;
       output(data.result);
       state("ready", "Python ready");
@@ -72,11 +93,17 @@ function start() {
   };
   timer = setTimeout(() => fail("Python took too long to start."), 45000);
 }
-function run() {
+function run(inputFile = file) {
   if (!started) return start();
   if (statusEl.dataset.state === "running") { rerun = true; return; }
   pending = source.value;
+  requestedFile = inputFile;
+  requestedRevision = revision;
   state("running", "Comparing");
+  inspector.hidden = true;
+  get("dirty").hidden = true;
+  get("doc-state").textContent = "";
+  get("summary").textContent = "";
   get("preview").hidden = true;
   get("undo").hidden = true;
   for (const id of ["justyaml", "pyyaml", "events"]) get(id).replaceChildren();
@@ -85,14 +112,16 @@ function run() {
   get("feedback").hidden = false;
   document.querySelector("table").hidden = true;
   timer = setTimeout(() => fail("Run stopped after 4 seconds. Try a smaller input."), 4000);
-  worker.postMessage(pending);
+  worker.postMessage(inputFile || pending);
 }
 function markDirty() {
   const changed = last !== null && source.value !== last;
   const current = !changed && statusEl.dataset.state === "ready";
   get("preview").hidden = !current || !quote;
   get("undo").hidden = !current || !undo;
-  get("doc-state").textContent = changed ? "Run to refresh" : "";
+  inspector.hidden = !current || !issues.length;
+  get("dirty").hidden = !changed;
+  get("doc-state").textContent = changed ? "Previous run" : "";
   for (const button of get("examples").children) {
     button.setAttribute("aria-pressed", String(snippets[button.textContent] === source.value));
   }
@@ -135,14 +164,69 @@ function syncScroll() {
 function position() {
   const before = source.value.slice(0, source.selectionStart);
   const line = before.split("\n").length;
-  get("cursor").textContent = "Ln " + line + ", Col " + (before.length - before.lastIndexOf("\n"));
+  const prefix = before.slice(before.lastIndexOf("\n") + 1).replace(/^\uFEFF/, "");
+  get("cursor").textContent = "Ln " + line + ", Col " + (Array.from(prefix).length + 1);
+}
+function describeIssue() {
+  if (!issues.length) return;
+  const [line, column, word, legacy] = issues[issueIndex];
+  const error = word === undefined;
+  inspector.classList.toggle("error", error);
+  get("issue-kind").textContent = error ? "Line " + line + ", Col " + column : "YAML 1.1";
+  get("jump").textContent = error ? "Go to error" : word + " → " + legacy;
+  get("jump").title = "Select in source at line " + line + ", column " + column;
+  get("navigate").hidden = issues.length <= 1;
+  get("issue-number").textContent = (issueIndex + 1) + " / " + issues.length;
+}
+function revealColumn(offset) {
+  // Use the painted text itself to measure tabs, wide glyphs and font fallback.
+  const walker = document.createTreeWalker(get("paint"), NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (offset < node.length) {
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 1);
+      const x = range.getBoundingClientRect().left - source.getBoundingClientRect().left + source.scrollLeft;
+      source.scrollLeft = x < source.clientWidth - 50 ? 0 : x - source.clientWidth / 3;
+      break;
+    }
+    offset -= node.length;
+  }
+}
+function goToIssue(delta) {
+  if (inspector.hidden || source.value !== last) return;
+  issueIndex = (issueIndex + issues.length + delta) % issues.length;
+  describeIssue();
+  const [line, column, word] = issues[issueIndex];
+  // Parser columns count code points. Textarea offsets count UTF-16 code units.
+  const lines = source.value.split("\n");
+  const text = lines[line - 1] || "";
+  const bom = Number(text.startsWith("\uFEFF"));
+  const prefix = Array.from(text).slice(0, column - 1 + bom).join("");
+  const start = lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + prefix.length;
+  const length = word ? word.length : (Array.from(text.slice(prefix.length))[0] || "").length;
+  source.focus({preventScroll: true});
+  source.setSelectionRange(start, start + length);
+  const height = parseFloat(getComputedStyle(source).lineHeight);
+  source.scrollTop = (line - 0.5) * height - source.clientHeight / 2;
+  syncScroll();
+  revealColumn(start);
+  syncScroll();
+  position();
+  source.scrollIntoView({block: "nearest"});
 }
 function paint() {
+  revision++;
   const text = source.value;
   colorize(get("paint"), text + "\n");
   const count = text.split("\n").length;
   get("lines").textContent = Array.from({length: count}, (_, i) => i + 1).join("\n") + "\n";
-  get("size").textContent = new TextEncoder().encode(text).length + " bytes";
+  const size = get("size");
+  size.textContent = file
+    ? file.codec.toUpperCase() + " · " + atob(file.encoded).length + " bytes"
+    : new TextEncoder().encode(text).length + " bytes";
+  size.title = file ? file.name : "UTF-8 · LF";
   markDirty();
   position();
   syncScroll();
@@ -175,6 +259,9 @@ function showChanges(rows, total, invalid) {
 }
 function output(data) {
   quote = data.quote;
+  issues = data.errorPosition ? [data.errorPosition] : data.findings || [];
+  issueIndex = 0;
+  describeIssue();
   const invalid = Boolean(data.leftError || data.rightError);
   for (const [id, err] of [["justyaml",data.leftError], ["pyyaml",data.rightError]]) {
     const view = get(id);
@@ -195,6 +282,7 @@ function showEvents(visible) {
 function example(name) {
   active = name;
   undo = null;
+  file = null;
   source.value = snippets[name];
   source.setSelectionRange(0,0);
   source.scrollTop = source.scrollLeft = 0;
@@ -264,26 +352,37 @@ function replaceSource(text) {
   source.focus({preventScroll:true});
 }
 get("preview").onclick = previewQuotes;
+get("jump").onclick = () => goToIssue(0);
+get("next-issue").onclick = () => goToIssue(1);
+get("prev-issue").onclick = () => goToIssue(-1);
 get("cancel-quote").onclick = () => dialog.close();
 get("apply-quote").onclick = () => {
   dialog.close();
   if (!quote || source.value !== last) return;
-  undo = last;
+  undo = {text: last, file};
+  if (file) file = {...file, encoded: quote.encoded};
   replaceSource(quote.text);
 };
 get("undo").onclick = () => {
   if (!undo || source.value !== last) return;
   const original = undo;
   undo = null;
-  replaceSource(original);
+  file = original.file;
+  replaceSource(original.text);
 };
 source.addEventListener("input", () => {
+  if (file) notify("Manual edits will download as UTF-8 with LF line endings.");
+  file = null;
   undo = null;
   paint();
 });
 source.addEventListener("scroll", syncScroll);
 document.addEventListener("selectionchange", position);
 document.addEventListener("keydown", e => {
+  if (e.key === "F8" && !inspector.hidden && !document.querySelector("dialog[open]")) {
+    e.preventDefault();
+    goToIssue(e.shiftKey ? -1 : 1);
+  }
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !running.disabled && !document.querySelector("dialog[open]")) {
     e.preventDefault();
     run();
@@ -294,13 +393,29 @@ get("help").onclick = () => get("guide").showModal();
 get("licenses").onclick = () => get("notices").showModal();
 get("show-values").onclick = () => showEvents(false);
 get("show-events").onclick = () => showEvents(true);
+get("open-file").onclick = () => get("file-input").click();
+get("file-input").onchange = event => {
+  const selected = event.target.files[0];
+  event.target.value = "";
+  if (!selected) return;
+  if (selected.size > 262144) return notify("Choose a file no larger than 256 KiB.");
+  const before = revision;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (revision !== before || running.disabled) return;
+    run({name: selected.name, encoded: reader.result.split(",")[1]});
+  };
+  reader.onerror = () => notify("Could not read the selected file.");
+  reader.readAsDataURL(selected);
+};
 get("download-yaml").onclick = () => {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([source.value], {type:"text/yaml"}));
-  link.download = "example.yaml";
+  const content = file ? Uint8Array.from(atob(file.encoded), ch => ch.charCodeAt(0)) : source.value;
+  link.href = URL.createObjectURL(new Blob([content], {type:"text/yaml"}));
+  link.download = file ? file.name.replace(/\.ya?ml$/i, "") + ".copy.yaml" : "example.yaml";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
-running.onclick = run;
+running.onclick = () => run();
 example(active);
 start();

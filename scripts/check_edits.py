@@ -6,6 +6,8 @@ import hashlib
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +36,7 @@ def paths(node, value, path=()):
 
 def check_quotes(tree, data, expected):
     findings = justyaml.audit(data)
+    assert justyaml.audit(tree) == findings
     # Independently apply the public one-based coordinates in reverse order.
     lines = tree.text.split("\n")
     for warning in reversed(findings):
@@ -50,18 +53,43 @@ def check_quotes(tree, data, expected):
     return len(findings)
 
 
+def check_batches(tree, expected, options):
+    """Change every eligible scalar at once per document, in reverse source order."""
+    edited = copy.copy(tree)
+    reference = copy.deepcopy(expected)
+    for index, targets in groupby(options, key=itemgetter(0)):
+        changes = []
+        for number, (_, path, _) in enumerate(targets):
+            value = f"{MARKER} {number}"
+            changes.append((path, value))
+            parent = reference
+            full_path = (index, *path)
+            for part in full_path[:-1]:
+                parent = parent[part]
+            parent[full_path[-1]] = value
+        edited.set_many(reversed(changes), document=index)
+    assert justyaml.load_all(edited) == justyaml.load_all(edited.render()) == reference
+
+
 def check_file(task):
     name, data, exhaustive = task
     tree = justyaml.parse(data)
     # All four pinned sets are UTF-8 with LF breaks. Fail if this changes.
     assert tree.text.encode() == data, name
     expected = justyaml.load_all(data)
+    assert justyaml.load_all(tree) == expected, name
+    assert list(justyaml.events(tree)) == list(justyaml.events(data)), name
     quoted = check_quotes(tree, data, expected)
     options = [
         (index, path, node)
         for index, doc in enumerate(tree.documents)
         for path, node in paths(doc.root, expected[index])
     ]
+    try:
+        check_batches(tree, expected, options)
+    except Exception as exc:
+        raise AssertionError((name, "batch")) from exc
+    batched = len(options)
     if options and not exhaustive:
         index = int.from_bytes(hashlib.sha256(data).digest(), "big") % len(options)
         options = [options[index]]
@@ -85,7 +113,7 @@ def check_file(task):
             parent[full_path[-1]] = old
         except Exception as exc:
             raise AssertionError((name, index, path)) from exc
-    return len(options), quoted
+    return len(options), quoted, batched
 
 
 def main():
@@ -102,10 +130,11 @@ def main():
                 seen.add(data)
                 tasks.append((repo + "/" + name, data, args.all_values))
     workers = min(4, os.cpu_count() or 1)
-    edited = values = quoted = changed = 0
+    edited = values = quoted = changed = batched = 0
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        for i, (count, words) in enumerate(pool.map(check_file, tasks), 1):
+        for i, (count, words, batch) in enumerate(pool.map(check_file, tasks), 1):
             values += count
+            batched += batch
             edited += bool(count)
             quoted += words
             changed += bool(words)
@@ -113,9 +142,11 @@ def main():
                 print(f"files={i} edits={values}", flush=True)
     print(f"files={len(tasks)} quote_checks={len(tasks)} changed_files={changed} words={quoted}")
     print(f"edited_files={edited} no_eligible_value={len(tasks) - edited} edits={values}")
+    print(f"batch_values={batched} stream_checks={len(tasks)}")
     # The corpus digests are pinned. A drop in eligible values warrants a review.
     assert (len(tasks), edited, changed, quoted) == (1161, 1157, 175, 175)
     assert values == (49144 if args.all_values else 1157)
+    assert batched == 49144
 
 
 if __name__ == "__main__":

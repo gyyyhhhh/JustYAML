@@ -13,20 +13,29 @@ python -m pip install --no-deps dist/justyaml-0.1.0-py3-none-any.whl
 An unquoted `on` key can become the boolean `true` when an older loader reads
 a GitHub Actions workflow. The first command reports ambiguous keys and
 values with one-based line and column numbers. The second writes a quoted
-copy to standard output. Both commands accept a path or read standard input
+copy to standard output. All three commands accept a path or read standard input
 when the path is omitted.
 
 ```sh
 python -m justyaml workflow.yml
 python -m justyaml --quote workflow.yml > quoted.yml
+python -m justyaml --json workflow.yml
 ```
 
 Use a different output path. Shell redirection can truncate a file before
 the program reads it. The command reads and writes bytes. For byte-exact
 edits in a shell that converts redirected output to text, use the Python API.
 The audit exits with 1 for findings and 0 for a clean stream. Successful
-quoting exits with 0. Both modes validate the stream with the default loader
+quoting exits with 0. All three modes validate the stream with the default loader
 and exit with 2 for input errors.
+
+Use the third command in CI. It prints one JSON object to stdout with
+`file`, `findings` and `error`. Each finding includes `line`, `column`,
+`value` and `legacy_boolean`. A clean report has an empty list and a null
+error. An input failure returns an empty list plus an error containing
+`type`, `message` and, for YAML errors, one-based `line` and `column`.
+JSON and text audits have the same exit codes. `--json` and `--quote` are
+mutually exclusive.
 
 ```python
 import justyaml as yaml
@@ -69,22 +78,98 @@ with an ASCII character so the leading byte pattern identifies the encoding.
 String inputs return strings. Node offsets refer to decoded text with line
 breaks normalized to LF.
 
-The editor retains the source and splices in a replacement. It reparses the
-stream and resolves the edited document before committing the change. A failed
-edit leaves the stream unchanged. Calling `set` repeatedly costs a full parse
-per call. Old node references remain snapshots.
+The editor splices replacements into the original source. It reparses the
+stream and resolves the edited document before committing a change. A failed
+edit leaves the stream unchanged. Old node references remain snapshots.
 
 - A path contains scalar mapping keys and integer sequence indices. Use
   `document=1` for the second document and an empty path for a scalar root.
-- Only existing direct scalar values can be replaced. Change an anchor at its
-  definition to affect its aliases. Collection insertion, removal and edits
-  through an alias are outside this API.
+- `set` and `set_many` replace existing direct scalar values. Use `add` and
+  `remove` for collection entries. Change an anchor at its definition to
+  affect its aliases. Paths cannot pass through aliases or compound keys.
 - A changed block scalar becomes a quoted string when the replacement is text.
   Its header comment and the surrounding line endings survive. Untouched
   nodes are never reserialized.
 - `dump` writes new flow-style YAML for scalars, sequences and dictionaries.
-  Use an editor such as ruamel.yaml for structural changes that need to carry
-  comments between nodes.
+
+### Make several changes together
+
+Use `set_many` with an iterable of `(path, value)` pairs for one document.
+Paths refer to the same starting text and may arrive in any order. A nonempty
+batch reparses the result once. If two paths select the same scalar, even
+through positive and negative sequence indices, the whole batch fails with
+`YAMLError`. Missing keys and invalid indices raise `KeyError` and `IndexError`.
+An empty batch leaves the stream untouched.
+
+```python
+import justyaml as yaml
+
+tree = yaml.parse(b"host: 'localhost'\r\nports: [80, 443] # public\r\n", validate=True)
+tree.set_many([(("ports", 0), 8080), (("host",), "example.org")])
+assert tree.render() == b"host: 'example.org'\r\nports: [8080, 443] # public\r\n"
+assert yaml.load(tree) == {"host": "example.org", "ports": [8080, 443]}
+```
+
+### Add and remove entries
+
+```python
+import justyaml as yaml
+
+source = b"server:\r\n  ports: [80, 443]  # public\r\n  debug: true\r\n"
+tree = yaml.parse(source, validate=True)
+tree.add(("server", "ports", 1), 8080)
+tree.add(("server", "limits"), {"retries": 3})
+tree.remove(("server", "debug"))
+assert tree.render() == (
+    b"server:\r\n  ports: [80, 8080, 443]  # public\r\n  limits: {retries: 3}\r\n"
+)
+```
+
+The last path component names a new scalar mapping key or a sequence
+position. Insert before index zero to prepend. Use the sequence length to
+append. A duplicate key raises `DuplicateKeyError`. Removal accepts negative
+indices. Removing the last entry leaves `[]` or `{}`. Both methods accept
+`document=` and require a nonempty path.
+
+Each operation changes separators and indentation locally. A new nested
+collection uses flow style. A bare pair in a sequence such as `[a: 1]` needs
+braces when a second key is added. Removing that key leaves `[{a: 1}]`.
+Removing a block entry also removes comments
+inside its span. Standalone comments outside the span stay where they are.
+The editor does not infer which entry a free-standing comment describes.
+It checks the candidate against a separately updated Python value before
+committing. Removing an anchor still referenced outside the deleted entry
+fails, even when an older anchor with the same name has an equal value.
+
+If the last value is a block scalar without a final line break, adding a
+mapping key can place it **before** the last entry. Appending to a sequence
+raises `YAMLError` if adding a line break would change that scalar. The
+original bytes remain intact. Inserting at another position is still possible.
+
+### Commit several operations together
+
+Use `transaction()` when later edits depend on earlier changes. Work on the
+draft inside the block. A normal exit publishes the draft to the original
+stream. If an exception leaves the block, all draft changes are discarded.
+
+```python
+import justyaml as yaml
+
+tree = yaml.parse("steps: [old, build]\n---\nretries: 1\n", validate=True)
+with tree.transaction() as draft:
+    draft.remove(("steps", 0))
+    draft.add(("steps", 1), "test")
+    draft.set(("retries",), 3, document=1)
+    assert tree.render().startswith("steps: [old, build]")
+assert tree.render() == "steps: [build, test]\n---\nretries: 3\n"
+```
+
+The draft shares immutable nodes until the first edit. Each operation still
+reparses and performs its normal checks. Use `set_many` within a draft to
+group independent scalar replacements. Changing the parent while a draft
+is open raises `YAMLError` on commit and keeps the newer parent. An exception
+caught inside the block allows earlier successful edits to commit. No file
+is written automatically. Synchronize access yourself across threads.
 
 ## Choose a representation
 
@@ -93,8 +178,33 @@ per call. Old node references remain snapshots.
 | `events(data)` | Iterator of event lines | Exposes tags, styles, anchors and aliases before resolution. Each document is parsed before its events are emitted. |
 | `parse(data)` | Editable stream | Checks syntax. An unknown alias or duplicate key can survive until resolution. |
 | `load(data)` | A Python value | Accepts at most one document. Empty input returns `None`. |
+| `iter_load(data)` | Iterator of values | Resolves each document on demand. Later errors surface as iteration proceeds. |
 | `load_all(data)` | List of values | Resets anchors at each document. The expansion budget spans the stream. |
 | `audit(data)` | List of warnings | Flags unquoted legacy boolean words, including keys. Coordinates start at one. |
+
+Pass an existing `Stream` to `events`, `audit`, `load`, `iter_load` or `load_all`
+to reuse its syntax. Iterators use the snapshot present when iteration starts.
+Each load builds fresh Python values with its own options and resource budget.
+Changing a returned list or dictionary cannot edit the source. For a single
+read, passing text or bytes directly lets the parser process documents in order.
+
+```python
+import justyaml as yaml
+
+data = b"---\njob: build\n---\njob: test\n"
+assert [doc["job"] for doc in yaml.iter_load(data)] == ["build", "test"]
+```
+
+With raw input, `iter_load` avoids retaining all previous results. The input
+buffer is still held in memory, and character validation examines the whole
+buffer. It is not a chunked file reader. Consume the entire iterator to check
+all documents. The node budget spans the stream, as with `load_all`.
+
+By default `parse` checks syntax alone. Use `parse(data, validate=True)` to
+check each document with the default loader rules before parsing the next.
+This is useful before editing a file that must already be valid. To inspect a
+stream with nondefault loading options, call `parse(data)` followed by
+`load_all(tree, ...)`.
 
 The resolver follows YAML 1.2 Core with some Python representation choices.
 Unquoted `yes`, `on` and `NO` remain strings. Timestamps stay text. The legacy
@@ -121,6 +231,11 @@ appear. Recursive references are rejected. Catch `LimitError` for resource
 limits or `YAMLError` for all library input errors. The depth limit of 100 also
 applies to the expanded collection graph, including compound mapping keys.
 
+`dump` allows up to 100,000 nodes and 16,777,216 output characters including
+punctuation, escaped text and the final LF. Repeated references are charged
+for each occurrence. A batch of replacements that would exceed the input
+size limit fails without changing the stream.
+
 The parser holds source text and document trees in memory. For large batch
 jobs, measure a compiled loader against representative inputs and check the
 schema differences before switching. The benchmark in `oracle/bench.py`
@@ -144,7 +259,14 @@ Select **Workflow** and **Preview quotes** to see the proposed line changes.
 restores the original input until you edit it or change examples. The quote
 count refers to source words. One word can affect multiple paths through
 aliases, or produce no difference between the two displayed loaders.
-The browser text field normalizes line endings to LF. Downloads use UTF-8.
+Click a word under the input to select its source text. Use the arrows,
+`F8` or `Shift+F8` to move between findings. **Go to error** locates the
+JustYAML error in the source. Rerun after a manual edit to refresh locations.
+
+**Open file** reads a local file of up to 256 KiB. The input field displays
+LF line endings. Until you type or paste, downloads preserve the underlying
+encoding, BOM and mixed line endings, including after applying or undoing
+quotes. Manual edits and examples download as UTF-8 with LF line endings.
 
 The input field accepts 65,536 UTF-16 code units. The worker has a four-second
 comparison timeout and a separate startup timeout. The table shows up to 100
@@ -153,10 +275,56 @@ reloading to keep your edits.
 
 ## Verify actual changes
 
-After the fixture step, run `python scripts/check_edits.py` to check the quote
-operation and one deterministic value edit in each eligible file. Add
+From a clean checkout with the dependencies in `oracle/requirements.txt` and
+Chromium installed, run `bash scripts/verify_extended.sh`. It runs the frozen
+gate first, then the offline browser, installed wheel, CLI, edit checks and
+benchmarks. Each invocation keeps its logs in a separate folder under
+`output`. An optional argument names a trusted previous checkout for the
+differential test.
+
+`python -I -S scripts/check_cli.py` imports the built wheel directly with
+site packages disabled. It checks JSON reports, exit status, the absence
+of partial output on errors and the bytes produced by `--quote` against
+the pinned inputs.
+
+After the fixture step, run `python scripts/check_edits.py` to compare raw and
+parsed reads and check quoting, one individual edit per eligible file and
+one batch of all eligible values per document. Batch changes use distinct
+strings in reverse source order and are compared with a separately updated
+Python object. Add
 `--all-values` to replace every direct, untagged, unanchored scalar value on
 its own copy. The check compares the untouched prefix and suffix as bytes,
 then reloads the result and compares the full stream against an independently
 updated Python object. A configuration with only comments or empty collections
 can be checked for quoting and unchanged rendering without a direct value edit.
+
+`python scripts/check_structures.py --all` inserts and removes an entry in
+each reachable collection of the pinned configurations. It compares resolved
+values with an independent Python model and checks byte restoration after
+removal. It also samples existing entries for deletion, checks anchor
+protection and verifies that appending cannot change a final block scalar.
+For the loadable upstream syntax examples it checks the exact braces added
+when a bare pair becomes a mapping.
+
+`python scripts/check_mutations.py` exercises sequences of operations across
+encodings. Each case checks a failed transaction, a successful transaction,
+the intermediate values and the committed state. On failure it prints a
+seed for replay.
+
+Run `python scripts/bench_documents.py` to compare the elapsed time and
+traced peak Python allocations of `load_all` and `iter_load`. It feeds both
+readers the same bytes and checks a digest of all results. Timed runs and
+memory measurements are separate.
+
+For a refactor, run `python scripts/check_equivalence.py ../prior-checkout`
+from the new checkout. Supply a trusted local copy of the previous JustYAML
+source. The script imports that package and compares the two versions on
+pinned inputs and deterministic generated cases. It stops at the first
+discrepancy and prints the input for a regression test.
+
+Run `python scripts/bench_workflows.py` from the checkout to time the CLI,
+browser comparison function, loader and editor. For a baseline, run the
+same script by absolute path with the previous checkout as the working
+directory. Use the same Python version, dependencies and `PYTHONHASHSEED`.
+Check matching output digests and parser counts before comparing times.
+Timings exclude process startup, browser rendering and network activity.

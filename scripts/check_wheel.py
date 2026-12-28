@@ -1,5 +1,6 @@
 """Install the local wheel offline and exercise the documented API and CLI."""
 
+import json
 import os
 import platform
 import re
@@ -37,7 +38,7 @@ def main():
     wheel = verify_sources()
     docs = (ROOT / "docs/TRADE_OFFS.md").read_text(encoding="utf-8")
     examples = re.findall(r"^```python\n(.*?)^```$", docs, re.DOTALL | re.MULTILINE)
-    assert len(examples) >= 2
+    assert len(examples) >= 6
     with tempfile.TemporaryDirectory() as folder:
         subprocess.run([sys.executable, "-I", "-m", "venv", folder], check=True)
         exe = Path(folder) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -77,6 +78,11 @@ assert metadata.version("justyaml") == "0.1.0"
         assert quoted == b'"on": push\r\ncountry: "NO"  # keep\r\n'
         assert not run(*cli, data=quoted)
         assert not run(*cli, "--quote", data=b"x: on\nx: 2", code=2)
+        report = json.loads(run(*cli, "--json", data=raw, code=1))
+        assert [item["value"] for item in report["findings"]] == ["on", "NO"]
+        assert json.loads(run(*cli, "--json", data=quoted))["findings"] == []
+        error = json.loads(run(*cli, "--json", data=b"x: 1\nx: 2", code=2))["error"]
+        assert (error["type"], error["line"], error["column"]) == ("DuplicateKeyError", 2, 1)
     free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
     print(
         f"Python {platform.python_version()} free_threaded={free_threaded} "

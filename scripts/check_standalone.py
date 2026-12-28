@@ -146,12 +146,131 @@ def check_quotes(page: Page, width: int) -> None:
     expect(page.locator("#count")).to_have_text("3")
 
 
+def check_locations(page: Page, width: int) -> None:
+    source = page.locator("#source")
+    jump = page.locator("#jump")
+    panel = page.locator("#inspector")
+
+    def selected():
+        return source.evaluate("s => s.value.slice(s.selectionStart, s.selectionEnd)")
+
+    expect(jump).to_have_text("NO → false")
+    jump.click()
+    assert selected() == "NO"
+    expect(page.locator("#cursor")).to_have_text("Ln 2, Col 10")
+    page.get_by_role("button", name="Previous finding").click()
+    assert selected() == "on"
+    expect(page.locator("#issue-number")).to_have_text("3 / 3")
+    page.get_by_role("button", name="Next finding").click()
+    assert selected() == "NO"
+    page.screenshot(path=ROOT / f"output/playwright/finding-{width}.png", full_page=True)
+
+    # Parser coordinates exclude a leading BOM and count Unicode code points.
+    text = "\ufeff🌸: [on, 'no', N]\n" + "# skip\n" * 50 + "other: [" + "雪" * 90 + ", OFF]"
+    source.fill(text)
+    expect(panel).to_be_hidden()
+    expect(page.locator("#dirty")).to_be_visible()
+    source.press("Control+Enter")
+    expect(jump).to_have_text("on → true")
+    jump.click()
+    assert selected() == "on"
+    expect(page.locator("#cursor")).to_have_text("Ln 1, Col 5")
+    source.press("F8")
+    assert selected() == "N"
+    source.press("F8")
+    assert selected() == "OFF"
+    expect(page.locator("#cursor")).to_have_text("Ln 52, Col 101")
+    assert source.evaluate("s => s.scrollTop > 0 && s.scrollLeft > 0")
+    source.press("Shift+F8")
+    assert selected() == "N"
+    assert source.evaluate("s => s.scrollTop === 0 && s.scrollLeft === 0")
+    assert source.input_value() == text
+
+    source.fill("x: 1\nx: 2\n")
+    source.press("Control+Enter")
+    expect(jump).to_have_text("Go to error")
+    jump.click()
+    assert selected() == "x"
+    expect(page.locator("#cursor")).to_have_text("Ln 2, Col 1")
+    source.fill("a: true")
+    expect(panel).to_be_hidden()
+    source.press("Control+Enter")
+    expect(page.locator("#count")).to_have_text("0")
+    expect(panel).to_be_hidden()
+    # The final projected string must count against the result size bound too.
+    source.fill("[&word " + "a" * 50001 + ", *word" * 9 + "]")
+    source.press("Control+Enter")
+    expect(page.locator("#justyaml")).to_contain_text("Result too large")
+    expect(page.locator("#pyyaml")).to_contain_text("Result too large")
+    source.fill('true: 1\n"true": 2\n')
+    source.press("Control+Enter")
+    expect(page.locator("#justyaml")).to_contain_text("Keys collide in JSON")
+    page.get_by_role("button", name="Booleans", exact=True).click()
+    expect(page.locator("#count")).to_have_text("3")
+
+
+def check_files(page: Page, width: int) -> None:
+    source = page.locator("#source")
+    button = page.get_by_role("button", name="Open local YAML file")
+    preview = page.locator("#preview")
+
+    def choose(data):
+        with page.expect_file_chooser() as picker:
+            button.click()
+        picker.value.set_files({"name": "测试.yaml", "mimeType": "text/yaml", "buffer": data})
+
+    def download(expected):
+        with page.expect_download() as event:
+            page.get_by_role("button", name="Download source").click()
+        assert event.value.suggested_filename == "测试.copy.yaml"
+        assert event.value.path().read_bytes() == expected
+
+    text = "\ufeff# release\r\non: push\rregion: NO  # 雪 🌸\n"
+    quoted = text.replace("on: push", '"on": push').replace(": NO", ': "NO"')
+    for codec in ["utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"]:
+        raw = text.encode(codec)
+        choose(raw)
+        expect(page.locator("#size")).to_contain_text(codec.upper() + " · " + str(len(raw)))
+        expect(page.locator("#count")).to_have_text("3")
+        download(raw)
+        preview.click()
+        expect(page.locator("#patch .after")).to_have_count(2)
+        page.get_by_role("button", name="Apply quotes").click()
+        expect(page.locator("#count")).to_have_text("0")
+        download(quoted.encode(codec))
+        page.get_by_role("button", name="Undo quotes").click()
+        expect(page.locator("#count")).to_have_text("3")
+        download(raw)
+    page.screenshot(path=ROOT / f"output/playwright/file-{width}.png", full_page=True)
+    old = source.input_value()
+    for invalid, message in [
+        (b"\x80\x80", "Invalid utf-8"),
+        (b"a" * 65537, "editor limit"),
+        (b"a" * 262145, "256 KiB"),
+    ]:
+        choose(invalid)
+        expect(page.locator("#toast")).to_contain_text(message)
+        expect(button).to_be_enabled()
+        assert source.input_value() == old
+        download(raw)
+    source.fill("manual: 雪\n")
+    expect(page.locator("#toast")).to_contain_text("UTF-8")
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Download source").click()
+    assert event.value.path().read_bytes() == "manual: 雪\n".encode()
+    page.get_by_role("button", name="Booleans", exact=True).click()
+    expect(page.locator("#count")).to_have_text("3")
+
+
 def check_widths(page: Page, width: int, height: int) -> None:
     # Check both sides of each breakpoint while the preview action is visible.
     expect(page.locator("#preview")).to_be_visible()
     for size in WIDTHS:
         page.set_viewport_size({"width": size, "height": height})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), size
+        assert page.locator("#inspector").evaluate("bar => bar.scrollWidth <= bar.clientWidth"), (
+            size
+        )
         assert page.locator(".input .bar").evaluate(
             """bar => {
                 const title = bar.querySelector("h2");
@@ -189,12 +308,15 @@ def check_offline(browser: Browser, width: int, height: int) -> None:
     check_examples(page)
     check_editor(page)
     check_quotes(page, width)
+    check_locations(page, width)
+    check_files(page, width)
     check_widths(page, width, height)
     page.close()
     assert not errors, errors
     print(
         f"Chromium {width}x{height} offline=ok examples=ok editor=ok dialogs=ok "
-        f"layout=ok widths={len(WIDTHS)} download=ok quotes=ok undo=ok limits=ok external=0 errors=0"
+        f"layout=ok widths={len(WIDTHS)} download=ok quotes=ok undo=ok limits=ok "
+        "locations=ok file_codecs=5 external=0 errors=0"
     )
 
 

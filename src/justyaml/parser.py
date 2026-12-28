@@ -87,13 +87,12 @@ class Parser(FlowParser):
         while True:
             before = self.i
             self.trivia()
-            fresh = context == "root" or self.line_start() > before
-            if self.boundary():
-                return self.decorate(Node("scalar", insert, insert, style=":"), outer)
-            indent = self.column()
+            line_start = self.line_start()
+            fresh = context == "root" or line_start > before
+            indent = self.i - line_start
             sequence = self.indicator("-")
             indentless = sequence and indent == parent and context in ("value", "explicit")
-            if fresh and indent <= parent and not indentless:
+            if self.boundary() or (fresh and indent <= parent and not indentless):
                 return self.decorate(Node("scalar", insert, insert, style=":"), outer)
             if fresh and indent > parent and not self.indented(parent):
                 self.error("Tab in indentation")
@@ -109,43 +108,59 @@ class Parser(FlowParser):
         if self.peek() in "|>":
             scalar = block_scalar(self, parent)
             return self.decorate(self.decorate(scalar, props), outer)
-        compact = fresh or context in ("item", "explicit")
-        prefix = self.text[self.line_start() if fresh else before : start]
         key: Node | None = None
         if not sequence and not self.indicator("?"):
             key = self.decorate(self.atom(parent, depth, False), props)
             self.spaces()
             if not self.indicator(":"):
-                if self.peek() == "#" and self.text[self.i - 1] not in SPACE:
-                    self.error("Invalid adjacent comment")
-                if self.peek() not in "#\n\0":
-                    self.error("Unexpected trailing content")
-                self.trivia()
+                self.finish_atom()
                 return self.decorate(key, outer)
             self.check_key(start)
+        compact = fresh or context in ("item", "explicit")
+        prefix = self.text[line_start if fresh else before : start]
         if not compact or "\t" in prefix or (props.any() and key is None):
             self.error("Invalid block collection placement")
-        if sequence:
-            node = self.sequence(indent, depth)
-        else:
-            node = self.mapping(indent, depth, start, key)
+        node = (
+            self.sequence(indent, depth, indentless)
+            if sequence
+            else self.mapping(indent, depth, start, key)
+        )
         return self.decorate(node, outer)
+
+    def finish_atom(self) -> None:
+        """A standalone block atom may be followed only by a separated comment."""
+        if self.peek() == "#" and self.text[self.i - 1] not in SPACE:
+            self.error("Invalid adjacent comment")
+        if self.peek() not in "#\n\0":
+            self.error("Unexpected trailing content")
+        self.trivia()
 
     def check_key(self, start: int) -> None:
         if self.i - start > 1024 or "\n" in self.text[start : self.i]:
             self.error("Implicit block keys must be on one line and at most 1024 characters")
 
-    def sequence(self, indent: int, depth: int) -> Node:
+    def sequence(self, indent: int, depth: int, indentless: bool) -> Node:
         start = self.i
         children: list[Node] = []
+        starts = []
         while self.column() == indent and self.indicator("-"):
+            starts.append(self.i)
             self.i += 1
             children.append(self.block(indent, "item", depth + 1))
-        return Node("seq", start, children[-1].end, children=tuple(children))
+        return Node(
+            "seq",
+            start,
+            children[-1].end,
+            children=tuple(children),
+            entry_starts=tuple(starts),
+            indentless=indentless,
+        )
 
     def mapping(self, indent: int, depth: int, start: int, first: Node | None) -> Node:
         children: list[Node] = []
+        starts = []
         while True:
+            starts.append(self.i if children else start)
             explicit = first is None and self.indicator("?")
             if explicit:
                 self.i += 1
@@ -175,4 +190,6 @@ class Parser(FlowParser):
                 break
             if "\t" in self.text[self.line_start() : self.i]:
                 self.error("Tab in key indentation")
-        return Node("map", start, children[-1].end, children=tuple(children))
+        return Node(
+            "map", start, children[-1].end, children=tuple(children), entry_starts=tuple(starts)
+        )

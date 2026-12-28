@@ -6,13 +6,15 @@ import math
 import re
 from collections.abc import Hashable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import TypeAlias
+from typing import NamedTuple, TypeAlias
 
 from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError
 from .scanner import MAX_DEPTH, PREFIX
 
 Scalar: TypeAlias = str | int | bool | float | None
 Value: TypeAlias = Scalar | list["Value"] | dict[Hashable, "Value"]
+DEFAULT_MAX_NODES = 100_000
+DEFAULT_MAX_ALIAS_DEPTH = 32
 NULL = {"", "~", "null", "Null", "NULL"}
 BOOLEANS = {
     "true": True,
@@ -33,11 +35,12 @@ NAN = {".nan", ".NaN", ".NAN"}
 CORE_TAGS = {"int", "bool", "float", "str", "null", "map", "seq"}
 
 
-def scalar(node: Node, text: str) -> Scalar:
+def scalar(node: Node, text: str, *, preserve_floats: bool = True) -> Scalar:
     """Resolve a scalar without interpreting names outside the Core schema."""
     s = node.value
-    tag = node.tag.removeprefix(PREFIX)
+    tag = ""
     if node.tag:
+        tag = node.tag.removeprefix(PREFIX)
         if not node.tag.startswith(PREFIX) or tag not in CORE_TAGS or tag == "str":
             return s
     elif node.style != ":":
@@ -46,16 +49,20 @@ def scalar(node: Node, text: str) -> Scalar:
         return None
     if tag in ("", "bool") and s in BOOLEANS:
         return BOOLEANS[s]
+    if s and s[0] in "+-.0123456789":
+        number = _number(node, text, tag, preserve_floats)
+        if number is not None:
+            return number
+    if tag:
+        raise YAMLError(f"Invalid !!{tag} scalar", text, node.start)
+    return s
+
+
+def _number(node: Node, text: str, tag: str, preserve_floats: bool) -> int | float | None:
+    """Only plain or numeric-tagged tokens can match a Core numeric production."""
+    s = node.value
     if tag in ("", "int"):
-        base = (
-            10
-            if DECIMAL.fullmatch(s)
-            else 8
-            if OCTAL.fullmatch(s)
-            else 16
-            if HEX.fullmatch(s)
-            else 0
-        )
+        base = _integer_base(s)
         if base:
             if len(s) > 640:
                 raise LimitError("Integer digit limit exceeded", text, node.start)
@@ -66,10 +73,28 @@ def scalar(node: Node, text: str) -> Scalar:
         if s in NAN:
             return math.nan
         if FLOAT.fullmatch(s):
-            return float(s)
-    if tag:
-        raise YAMLError(f"Invalid !!{tag} scalar", text, node.start)
-    return s
+            value = float(s)
+            # Normalize only implicit whole decimals, preserving explicit types and -0.0.
+            if (
+                not preserve_floats
+                and not tag
+                and WHOLE.fullmatch(s)
+                and abs(value) < 2**53
+                and (value or not s.startswith("-"))
+            ):
+                return int(value)
+            return value
+    return None
+
+
+def _integer_base(s: str) -> int:
+    if DECIMAL.fullmatch(s):
+        return 10
+    if OCTAL.fullmatch(s):
+        return 8
+    if HEX.fullmatch(s):
+        return 16
+    return 0
 
 
 def hashable(value: Value) -> Hashable:
@@ -81,8 +106,7 @@ def hashable(value: Value) -> Hashable:
     return value
 
 
-@dataclass(frozen=True, slots=True)
-class Resolved:
+class Resolved(NamedTuple):
     value: Value
     weight: int
     depth: int
@@ -95,9 +119,9 @@ class Resolver:
     def __init__(
         self,
         text: str,
-        strict: bool,
-        max_nodes: int,
-        max_alias_depth: int,
+        strict: bool = True,
+        max_nodes: int = DEFAULT_MAX_NODES,
+        max_alias_depth: int = DEFAULT_MAX_ALIAS_DEPTH,
         preserve_floats: bool = False,
     ) -> None:
         self.text = text
@@ -107,6 +131,17 @@ class Resolver:
         self.max_alias_depth = max_alias_depth
         self.anchors: dict[str, Resolved | None] = {}
 
+    def document(self, doc: Document) -> Value:
+        """Reset document-local anchors while retaining the stream's expansion budget."""
+        self.anchors.clear()
+        return self.resolve(doc.root).value
+
+    def validated(self, documents: Iterable[Document]) -> Iterator[Document]:
+        """Check each document before requesting the next one from the parser."""
+        for doc in documents:
+            self.document(doc)
+            yield doc
+
     def charge(self, count: int, node: Node) -> None:
         self.remaining -= count
         if self.remaining < 0:
@@ -114,66 +149,63 @@ class Resolver:
 
     def resolve(self, node: Node) -> Resolved:
         if node.kind == "alias":
-            if node.value not in self.anchors:
-                raise YAMLError("Unknown alias", self.text, node.start)
-            target = self.anchors[node.value]
-            if target is None or target.depth >= self.max_alias_depth:
-                raise LimitError("Recursive alias or alias depth exceeded", self.text, node.start)
-            self.charge(target.weight, node)
-            return Resolved(target.value, target.weight, target.depth + 1, target.height)
+            return self._alias(node)
         if node.anchor:
             self.anchors[node.anchor] = None
-        initial = self.remaining
         self.charge(1, node)
-        depth = 0
-        height = 0
-        value: Value
         if node.kind == "scalar":
-            value = scalar(node, self.text)
-            # JSON uses one number category. Preserve explicit types and negative zero.
-            if (
-                not self.preserve_floats
-                and isinstance(value, float)
-                and not node.tag
-                and WHOLE.fullmatch(node.value)
-                and abs(value) < 2**53
-                and (value or not node.value.startswith("-"))
-            ):
-                value = int(value)
+            value = scalar(node, self.text, preserve_floats=self.preserve_floats)
+            result = Resolved(value, 1, 0, 0)
         else:
-            tag = node.tag.removeprefix(PREFIX)
-            if node.tag.startswith(PREFIX) and tag in CORE_TAGS and tag != node.kind:
-                raise YAMLError("Collection has an incompatible tag", self.text, node.start)
-            if node.kind == "seq":
-                seq: list[Value] = []
-                for child in node.children:
-                    item = self.resolve(child)
-                    depth = max(depth, item.depth)
-                    height = max(height, item.height + 1)
-                    seq.append(item.value)
-                value = seq
-            else:
-                mapping: dict[Hashable, Value] = {}
-                children = iter(node.children)
-                for key_node in children:
-                    key = self.resolve(key_node)
-                    name = hashable(key.value)
-                    if self.strict and name in mapping:
-                        raise DuplicateKeyError("Duplicate mapping key", self.text, key_node.start)
-                    item = self.resolve(next(children))
-                    mapping[name] = item.value
-                    depth = max(depth, key.depth, item.depth)
-                    height = max(height, key.height + 1, item.height + 1)
-                value = mapping
-        # The syntax depth of an alias omits its target. Bound the actual
-        # collection height before it can be used as a compound key.
-        if height > MAX_DEPTH:
-            raise LimitError("Expanded collection nesting exceeded", self.text, node.start)
-        result = Resolved(value, initial - self.remaining, depth, height)
+            result = self._collection(node)
         # A nested declaration of the same name is later in serialization order.
         if node.anchor and self.anchors[node.anchor] is None:
             self.anchors[node.anchor] = result
         return result
+
+    def _alias(self, node: Node) -> Resolved:
+        if node.value not in self.anchors:
+            raise YAMLError("Unknown alias", self.text, node.start)
+        target = self.anchors[node.value]
+        if target is None or target.depth >= self.max_alias_depth:
+            raise LimitError("Recursive alias or alias depth exceeded", self.text, node.start)
+        self.charge(target.weight, node)
+        return Resolved(target.value, target.weight, target.depth + 1, target.height)
+
+    def _collection(self, node: Node) -> Resolved:
+        tag = node.tag.removeprefix(PREFIX)
+        if node.tag.startswith(PREFIX) and tag in CORE_TAGS and tag != node.kind:
+            raise YAMLError("Collection has an incompatible tag", self.text, node.start)
+        before_children = self.remaining
+        depth = 0
+        height = 0
+        value: Value
+        if node.kind == "seq":
+            seq: list[Value] = []
+            for child in node.children:
+                item = self.resolve(child)
+                depth = max(depth, item.depth)
+                height = max(height, item.height + 1)
+                seq.append(item.value)
+            value = seq
+        else:
+            mapping: dict[Hashable, Value] = {}
+            children = iter(node.children)
+            for key_node in children:
+                key = self.resolve(key_node)
+                name = hashable(key.value)
+                if self.strict and name in mapping:
+                    raise DuplicateKeyError("Duplicate mapping key", self.text, key_node.start)
+                item = self.resolve(next(children))
+                mapping[name] = item.value
+                depth = max(depth, key.depth, item.depth)
+                height = max(height, key.height + 1, item.height + 1)
+            value = mapping
+        # The syntax depth of an alias omits its target. Bound the actual
+        # collection height before it can be used as a compound key.
+        if height > MAX_DEPTH:
+            raise LimitError("Expanded collection nesting exceeded", self.text, node.start)
+        return Resolved(value, 1 + before_children - self.remaining, depth, height)
 
 
 @dataclass(frozen=True, slots=True)

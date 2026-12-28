@@ -49,6 +49,33 @@ def test_incompatible_tag(data):
         load(data)
 
 
+@pytest.mark.parametrize("token", ["!!int 1.5", "!!int .inf", "!!float 0x10", "!!bool 1"])
+def test_numeric_spellings_must_match_the_explicit_tag(token):
+    with pytest.raises(YAMLError, match="Invalid !!"):
+        load(token)
+
+
+def test_numeric_boundaries_and_nonnumeric_lookalikes():
+    words = ["１２", "٠٧", "+airport", "-.NaN", ".example", "0o8", "0xG"]
+    assert load("[" + ", ".join(words) + "]") == words
+    assert type(load("9007199254740991.0")) is int
+    assert type(load("9007199254740992.0")) is float
+    assert type(load("1.0e0")) is float
+    assert math.copysign(1, load("-0.0")) == -1
+
+
+def test_alias_weight_includes_mapping_keys_and_nested_aliases():
+    # Root sequence, mapping of weight 4, sequence of weight 5 and its alias.
+    data = "[&m {key: [value]}, &s [*m], *s]"
+    result = load(data, max_nodes=15, max_alias_depth=2)
+    assert result[0] is result[1][0]
+    assert result[1] is result[2]
+    with pytest.raises(LimitError, match="node limit"):
+        load(data, max_nodes=14)
+    with pytest.raises(LimitError, match="alias depth"):
+        load(data, max_alias_depth=1)
+
+
 def test_boolean_audit_coordinates():
     warnings = audit("a: yes\nb: ['no', OFF, !!str on]")
     assert [(w.value, w.line, w.column, w.legacy_boolean) for w in warnings] == [

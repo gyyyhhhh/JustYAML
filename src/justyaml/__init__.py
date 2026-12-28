@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from .emitter import Stream, dump, parse
 from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError
 from .parser import Parser
-from .resolver import AuditWarning, Resolver, Scalar, Value, warnings
+from .resolver import (
+    DEFAULT_MAX_ALIAS_DEPTH,
+    DEFAULT_MAX_NODES,
+    AuditWarning,
+    Resolver,
+    Scalar,
+    Value,
+    warnings,
+)
 from .scanner import decode
 
 __all__ = [
@@ -23,63 +31,89 @@ __all__ = [
     "audit",
     "dump",
     "events",
+    "iter_load",
     "load",
     "load_all",
     "parse",
 ]
 
 
-def events(data: str | bytes) -> Iterator[str]:
-    """Yield YAML test-suite event lines, without their terminating line breaks."""
+def _documents(data: str | bytes | Stream) -> tuple[str, Iterable[Document]]:
+    """Reuse a stream's current syntax, or parse raw input one document at a time."""
+    if isinstance(data, Stream):
+        return data.text, data.documents
     parser = Parser(decode(data))
+    return parser.text, parser.documents()
+
+
+def events(data: str | bytes | Stream) -> Iterator[str]:
+    """Yield YAML test-suite event lines, without their terminating line breaks."""
+    _, documents = _documents(data)
     yield "+STR"
-    for doc in parser.documents():
+    for doc in documents:
         yield from doc.events()
     yield "-STR"
 
 
-def load_all(
-    data: str | bytes,
+def iter_load(
+    data: str | bytes | Stream,
     *,
     strict_duplicate_keys: bool = True,
-    max_nodes: int = 100_000,
-    max_alias_depth: int = 32,
+    max_nodes: int = DEFAULT_MAX_NODES,
+    max_alias_depth: int = DEFAULT_MAX_ALIAS_DEPTH,
+    preserve_floats: bool = False,
+) -> Iterator[Value]:
+    """Yield resolved documents in order. Anchors reset but budgets span the stream."""
+    text, documents = _documents(data)
+    resolver = Resolver(text, strict_duplicate_keys, max_nodes, max_alias_depth, preserve_floats)
+    for doc in documents:
+        yield resolver.document(doc)
+
+
+def load_all(
+    data: str | bytes | Stream,
+    *,
+    strict_duplicate_keys: bool = True,
+    max_nodes: int = DEFAULT_MAX_NODES,
+    max_alias_depth: int = DEFAULT_MAX_ALIAS_DEPTH,
     preserve_floats: bool = False,
 ) -> list[Value]:
-    """Load a stream. Anchors are confined to each document. Budgets span the stream."""
-    parser = Parser(decode(data))
-    resolver = Resolver(
-        parser.text, strict_duplicate_keys, max_nodes, max_alias_depth, preserve_floats
+    """Return all resolved documents, or raise on the first invalid document."""
+    return list(
+        iter_load(
+            data,
+            strict_duplicate_keys=strict_duplicate_keys,
+            max_nodes=max_nodes,
+            max_alias_depth=max_alias_depth,
+            preserve_floats=preserve_floats,
+        )
     )
-    result = []
-    for doc in parser.documents():
-        resolver.anchors.clear()
-        result.append(resolver.resolve(doc.root).value)
-    return result
 
 
 def load(
-    data: str | bytes,
+    data: str | bytes | Stream,
     *,
     strict_duplicate_keys: bool = True,
-    max_nodes: int = 100_000,
-    max_alias_depth: int = 32,
+    max_nodes: int = DEFAULT_MAX_NODES,
+    max_alias_depth: int = DEFAULT_MAX_ALIAS_DEPTH,
     preserve_floats: bool = False,
 ) -> Value:
     """Load at most one document, or return None for an empty stream."""
-    docs = load_all(
+    docs = iter_load(
         data,
         strict_duplicate_keys=strict_duplicate_keys,
         max_nodes=max_nodes,
         max_alias_depth=max_alias_depth,
         preserve_floats=preserve_floats,
     )
-    if len(docs) > 1:
+    first = next(docs, None)
+    # Validate subsequent documents in order without holding on to their values.
+    if sum(1 for _ in docs):
         raise YAMLError("Multiple documents, use load_all")
-    return docs[0] if docs else None
+    return first
 
 
-def audit(data: str | bytes) -> list[AuditWarning]:
+def audit(data: str | bytes | Stream) -> list[AuditWarning]:
     """Find unquoted scalars that YAML 1.1 may resolve as booleans."""
-    parser = Parser(decode(data))
-    return list(warnings(parser.documents(), parser.text))
+    text, documents = _documents(data)
+    return list(warnings(documents, text))

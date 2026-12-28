@@ -1,220 +1,202 @@
 # JustYAML 0.1.0 verification
 
-**Passed locally on 2026-12-28.** A clean clone of the implementation commit
-passed the frozen gate, followed by an offline browser check and a wheel
-installation in a fresh virtual environment. Only this report was added after
-the recorded build. No release was published.
+**Local verification passed on December 28, 2026.** The editor can add and
+remove entries in block and flow collections. A transaction can commit changes
+across several documents or discard all draft edits. The reader can yield one
+document at a time. The CLI now has a JSON report, and the playground opens
+local files and selects ambiguous words and errors in the source.
+[Examples and limits](docs/TRADE_OFFS.md) describe each operation.
 
-| Check | Result | Scope |
-| --- | --- | --- |
-| YAML test suite | 402 of 402 passed | `data-2022-01-17` at `6e6c296ae9c9d2d5c4134b4b64d01b29ac19ff6f` |
-| Tests and coverage | 456 passed, zero skips | 856 statements and 364 branches covered, zero exclusions |
-| Alias expansion | 10 rejections, worst 1.0233 ms | Frozen input, 5 ms ceiling |
-| Unchanged files | 1,161 of 1,161 byte-exact | Distinct nonempty files across four pinned repositories |
-| Randomized parsing | 3,000,000 iterations | No unhandled exceptions, crashes or hangs |
-| Distribution | Wheel and source archive built | Wheel has no runtime dependencies and contains `py.typed` |
-| Playground | Both browser checks passed | Chromium at 1440×900 and 390×844, including the offline HTML |
+The comparison starts from the 54-file working snapshot, including changes
+already present on top of `3d2657d`. That snapshot passed 521 tests before
+this iteration. The candidate used a separate clean checkout with Git tree
+`feb1049705f72d9097dc8c7869fc3a020ae31a64`. Two additional checks
+for WASM and value round trips were run against that build and added to the
+extended script. The library, playground and installation packages are
+unchanged from the measured build. The working branch remains local.
+No publication or star count was part of these checks.
+
+## Correctness
+
+| Check | Observed result |
+| --- | --- |
+| Frozen files | All 15 hashes matched before and after the checks. The manifest matched the independent backup. |
+| YAML test suite | 402/402 on `data-2022-01-17`. 308 event streams, 279 applicable JSON references and 94 rejections. |
+| Python tests | 623 passed, including the 402 suite cases. Zero skips. All 1,245 statements and 514 branches covered, with no excluded lines. |
+| Static checks | Strict mypy passed for 10 library modules. Ruff formatting, lint and C901 checks passed across 32 Python files. Node checked both browser entry points. |
+| Alias limits | Ten rejections out of ten attempts. The slowest took 0.7749 ms under a 5 ms ceiling. |
+| Fuzzing | 3,000,000 inputs, seed 697761, 8 shards. 530,816 accepted. Zero unhandled exceptions, crashes or hangs. The slowest case took 4.277 ms. |
+| Compatibility | 66,593 inputs matched the starting snapshot on syntax, offsets, rendering, events, audit, values, loading options and errors. |
+| Configuration corpus | 1,161 distinct nonempty inputs rendered byte for byte. Raw and parsed reads agreed. Quoting affected 175 files and was idempotent. |
+| Scalar edits | 49,144 individual changes and 49,144 values changed in batches across 1,157 files. |
+| Structural edits | 25,490 add/remove cycles across 1,159 configurations restored the original bytes. Two additional appends correctly left the stream untouched. |
+| Generated workflows | 10,000 commits, 10,000 rollbacks and 80,000 comparisons with the Python model, seed 20261229. |
+| Installed distribution | Zero runtime dependencies, type marker present, source files matched, six documentation examples and CLI checks passed. |
+| Wheel CLI | 1,593 inputs exercised both JSON audit and quoting. 1,497 were valid, 96 produced structured errors and no partial quote output. |
+| Typed values | 114,344 round trips through the wheel. Groups of 256 covered all 1,112,064 Unicode scalar values. The other cases used 50,000 binary64 values, 50,000 strings and 10,000 nested values. |
+
+The corpus comes from GitHub Actions starter workflows, Kubernetes examples,
+Docker Compose and Home Assistant. The edit checks compare against separately
+updated Python values. Individual scalar checks also compare the untouched
+prefix and suffix. Two corpus files had no addressable collection and four
+had no eligible direct scalar. The official suite describes one fixed data
+release. Passing it does not establish conformance on every possible input.
+
+On separate copies of the same configurations, the deletion check sampled
+the first, last and a deterministic third path in each eligible document.
+It removed 3,344 existing entries, including 1,268 entire subtrees. Another
+92 attempts would have removed a referenced anchor. Each was rejected and
+left the source unchanged.
+
+A second pass tried structural edits on the 306 upstream streams that load
+with the default resolution rules. It checked 419 collection paths. In 14
+cases a sequence contained a bare pair, such as `[a: 1]`. Adding a second
+key requires braces. Removing the new key leaves `[{a: 1}]`. The check
+requires those two braces and exact preservation of every other byte.
+
+### Regression cases from this iteration
+
+- A Kubernetes example ends with a literal block scalar without a final
+  line break. Appending a new line can change its string value. The editor
+  inserts a mapping key before the final entry when necessary. Two sequence
+  appends that would change the value were rejected with the source intact.
+- Removing a field from `{ a: 1 , }` must preserve spaces around the
+  trailing comma. The deletion now chooses the separator before a final
+  entry. The tests also cover compact mappings, indentless lists, mixed
+  line endings, non-ASCII text and lookup of a NaN key by identity.
+- Deleting an anchor could silently redirect an alias to an older anchor
+  with the same value. The editor checks bindings in serialization order
+  and refuses the deletion if a surviving alias depends on it.
+- A generator feeding a batch can itself edit the stream. Stale offsets
+  could then refer to the wrong field. The editor checks the original
+  snapshot and refuses to commit the stale batch or transaction.
+- The emitter now charges separators, quotes, escapes and each use of a
+  repeated value before joining the final string. A list with 255 copies
+  of a 65,536-character plain string produced 16,712,191 characters.
+  A 256th copy exceeded the limit. The failed transaction left the original
+  stream unchanged.
+- On a narrow viewport, navigating back from a long line could leave the
+  first columns outside the editor. The browser now scrolls back to the
+  start whenever the target fits. Output length checks include the last
+  projected string.
+
+## Browser and packaging
+
+Chromium ran the static site and the standalone file at 1440×900 and 390×844.
+The offline run checked 19 widths from 320 through 1920 pixels at each
+height. No external requests or console errors were observed. It exercised
+selection by location, keyboard navigation, quoting, undo, input limits,
+rejected files, JSON key collisions and oversized output.
+
+On both viewports, downloads matched the expected bytes before quoting,
+after quoting and after undo for UTF-8 and both byte orders of UTF-16 and
+UTF-32. The examples contained a BOM and mixed line endings. Typing or
+pasting resets the download to UTF-8 with LF. The editor accepts local files
+up to 256 KiB and displayed text up to 65,536 UTF-16 code units.
+
+The offline WASM check loaded the embedded Pyodide runtime and the exact
+same package as the static site, using a test worker entry point. CPython
+3.12.7 on Emscripten passed all 402 cases, all 1,161 validated byte round
+trips and the six guide examples without external requests.
+
+An additional CPython comparison checked the browser worker's Python
+function on the benchmark input and 1,593 pinned inputs. All previous
+response fields matched. It verified 279 warning locations and 96 error
+positions. The new source metadata changes the full response digest.
+
+All 623 tests, complete coverage and isolated wheel installs passed on
+CPython 3.10.20, 3.11.16, 3.12.14, 3.13.15, 3.14.11, 3.15.3 and free-threaded
+3.15.3 on Windows. These are single-process library checks. Concurrent edits
+to one stream, GitHub-hosted runners, Pages and PyPI publishing were not tested.
+
+## Timings and memory
+
+For 5,000 documents in 247,780 bytes the two readers produced identical
+result digests. In a separate pass, `tracemalloc` measured peak Python
+allocations of 3,163,731 bytes for `load_all` and 256,195 bytes for
+`iter_load`, a 91.9% decrease. Median times over seven runs were 245.440
+and 252.380 ms respectively. Both started with the input bytes already
+allocated. The iterator keeps this buffer in memory throughout the read.
+
+| Workload | Starting snapshot (ms) | Candidate (ms) | Change in time |
+| --- | ---: | ---: | ---: |
+| CLI audit | 5.800 | 5.489 | −5.36% |
+| CLI quote | 11.049 | 9.460 | −14.38% |
+| Browser comparison function | 28.843 | 27.983 | −2.98% |
+| Load a 6,590-byte configuration | 4.900 | 4.301 | −12.22% |
+| Load 1,000 integers in a flow sequence | 5.607 | 4.594 | −18.07% |
+| Load 54,000 characters of quoted text | 0.322 | 0.326 | +1.24% |
+| 100 individual edits | 510.204 | 441.749 | −13.42% |
+| The same 100 edits in a single batch | 9.567 | 8.186 | −14.44% |
+
+Each cell is the median of three run medians on this host. The run order
+was before then after, after then before, before then after. Each edit row
+used five groups of one call. The other rows used nine groups of three.
+Seven output digests matched exactly. The browser response comparison above
+accounts for the extra fields in the remaining workload. Parser invocation counts
+were unchanged. The CLI runs in process and the browser function runs in
+CPython. These measurements exclude startup, rendering and network activity.
+Small differences can reflect run-to-run variation. In the candidate, one
+batch parsed twice and took 8.186 ms compared with 101 parses and 441.749 ms
+for individual edits. Both produced the same bytes.
+
+An earlier attempt at this paired benchmark stopped before the first
+candidate timing. Windows reported an access violation during the initial
+comparison. The active Python frame was in the PyYAML scanner. The cause
+remains unknown. The table uses a fresh, complete set of three pairs.
+Repeating the same CLI and comparison checks in 40 new processes, half
+with the debug allocator, produced the expected digest on all 200 runs.
+See `timing-exception.log` and `comparison-stress.log` in the verification
+directory. This event occurred outside the fuzzing run.
+
+The separate frozen benchmark on a 4,000-byte service configuration measured
+2.856 ms for JustYAML, 8.554 ms for PyYAML SafeLoader and 14.067 ms for
+ruamel.yaml in pure Python mode. These numbers describe this sample and
+machine only.
 
 ## Reproduce
 
-Use a clean checkout with Git Bash or Bash and an activated Python 3.12
-virtual environment. The first run needs network access to retrieve pinned
-inputs, browser assets and development dependencies. This run reused local
-copies of the archives and Chromium. The fixture step checked the input and
-asset digests again.
+The main gate used Windows, CPython 3.12.14, Node.js v24.14.0 and Git Bash.
+It reused the digest-checked input archives and a local Chromium installation.
+On this machine `PLAYWRIGHT_NODEJS_PATH` selected the system Node executable
+and `PLAYWRIGHT_BROWSERS_PATH` selected the browser cache.
 
 ```bash
 python -m pip install -r oracle/requirements.txt
 python -m playwright install chromium --only-shell
-sha256sum -c oracle/FROZEN_SHA256.txt && bash oracle/verify_all.sh
-python scripts/check_standalone.py
+bash scripts/verify_extended.sh
 ```
 
-On this Windows host the bundled Node process exited while starting the
-Playwright driver. The successful run set `PLAYWRIGHT_NODEJS_PATH` to the
-installed Node executable. Chromium was located via `PLAYWRIGHT_BROWSERS_PATH`.
-The frozen manifest matched the independent baseline before execution.
-All its entries passed the checksum checks before and after the run.
+The script starts with the frozen gate. It saves the output of each stage
+under a new `output/verification-*` directory. The bundle includes the
+recorded logs in `output/verification/` and file hashes in `SHA256SUMS`.
+Review screenshots are archived in `output/verification/screenshots/`.
+A rerun writes fresh screenshots to `output/playwright/`. An earlier
+recheck changed eight antialiased pixels at the edge of a button, so
+regenerated screenshots are kept separate from the archived evidence.
+Use `sha256sum -c SHA256SUMS` in the extracted bundle to verify all files.
 
-```text
-commit=e4a7bbb014e2d9340c3fc7ce36471eec904fc53a status=clean manifest=C8B474352F0C2D2AB3C3C891FB75BD3CF8961B64C4D7E082AC29748A74A0F938
-Python 3.12.14
-v24.14.0
-git version 2.53.0.windows.2
-Windows-11-10.0.26300-SP0
-```
-
-## Results and interpretation
-
-The positive suite cases compare the complete event stream and unchanged
-rendering. Cases with an applicable JSON reference also compare the typed
-objects. Negative cases require rejection by both event parsing and loading.
-Passing this snapshot does not establish every possible YAML behavior.
-
-The real-file check parses and renders unchanged configurations from GitHub
-Actions, Kubernetes, Docker Compose and Home Assistant. Separate editor tests
-cover targeted replacements, comments, encodings, line endings and failed
-edits. The randomized test exercises `load_all` with deterministic shard seeds.
-The alias timing and benchmark measurements apply to this host and workload.
-
-The benchmark verifies equal Python results for the same generated services
-configuration, then times pure-Python loaders. Each reported time is per load.
-The browser comparison uses the separate PyYAML wheel bundled for Pyodide.
-See [API choices and limits](docs/TRADE_OFFS.md) for the differences between
-the editor, the loader and the playground.
-
-### Frozen gate output
-
-The following excerpts preserve the commands, elapsed seconds and exit codes
-from `oracle/gate.py`. The fixture counts precede deduplication.
-
-```text
-$ python oracle/fixtures.py
-suite 1180
-starter-workflows 174
-examples 42
-awesome-compose 39
-core 936
-pyyaml-6.0.2-cp312-cp312-pyodide_2024_0_wasm32.whl 119989
-pyodide.js 14913
-pyodide.asm.js 1255688
-pyodide.asm.wasm 10105545
-python_stdlib.zip 2360737
-pyodide-lock.json 112205
-exit=0 seconds=0.624
-$ python -m pytest --cov=justyaml --cov-branch --cov-fail-under=100 --cov-report=term-missing --cov-report=json:.cache/coverage.json --junitxml=.cache/tests.xml -q
-........................................................................ [ 15%]
-........................................................................ [ 31%]
-........................................................................ [ 47%]
-........................................................................ [ 63%]
-........................................................................ [ 78%]
-........................................................................ [ 94%]
-........................                                                 [100%]
-=============================== tests coverage ================================
-______________ coverage: platform win32, python 3.12.14-final-0 _______________
-
-Name                       Stmts   Miss Branch BrPart  Cover   Missing
-----------------------------------------------------------------------
-src\justyaml\__init__.py      30      0      6      0   100%
-src\justyaml\block.py         60      0     28      0   100%
-src\justyaml\emitter.py      127      0     66      0   100%
-src\justyaml\flow.py          90      0     44      0   100%
-src\justyaml\model.py         48      0      8      0   100%
-src\justyaml\parser.py       154      0     70      0   100%
-src\justyaml\resolver.py     126      0     60      0   100%
-src\justyaml\scanner.py      221      0     82      0   100%
-----------------------------------------------------------------------
-TOTAL                        856      0    364      0   100%
-Coverage JSON written to file .cache/coverage.json
-Required test coverage of 100% reached. Total coverage: 100.00%
-456 passed in 1.39s
-exit=0 seconds=2.099
-official=402 valid_events=308 json_streams=279 rejected=94 skipped=0
-$ python -m mypy --strict src/justyaml
-Success: no issues found in 8 source files
-exit=0 seconds=1.221
-$ python oracle/limits.py
-Billion Laughs rejected=10 worst_ms=1.0233 limit_ms=5
-exit=0 seconds=0.165
-$ python oracle/roundtrip.py
-starter-workflows 174
-examples 42
-awesome-compose 39
-core 906
-byte-exact=1161/1161 unique nonempty inputs
-exit=0 seconds=1.205
-$ python oracle/fuzz.py
-iterations 500000
-iterations 1000000
-iterations 1500000
-iterations 2000000
-iterations 2500000
-iterations 3000000
-seed=697761 shards=8 iterations=3000000 accepted=530816 max_ms=9.783 unhandled=0 crashes=0 hangs=0
-exit=0 seconds=33.252
-$ python oracle/bench.py
-JustYAML bytes=4000 median_ms=3.372 best_ms=3.257 repeats=7 batch=5
-PyYAML SafeLoader bytes=4000 median_ms=8.010 best_ms=7.694 repeats=7 batch=5
-ruamel.yaml safe pure bytes=4000 median_ms=13.181 best_ms=12.712 repeats=7 batch=5
-exit=0 seconds=1.138
-$ python oracle/package_check.py
-* Getting build dependencies for sdist...
-* Building sdist...
-* Building wheel from sdist
-* Getting build dependencies for wheel...
-* Building wheel...
-Successfully built justyaml-0.1.0.tar.gz and justyaml-0.1.0-py3-none-any.whl
-justyaml-0.1.0-py3-none-any.whl 16878 bytes
-justyaml-0.1.0.tar.gz 15261 bytes
-exit=0 seconds=2.669
-$ python scripts/build_web.py
-static_files=12 standalone_bytes=18709606
-exit=0 seconds=0.644
-$ python oracle/browser.py
-Chromium 1440x900 comparison=ok events=ok recovery=ok errors=0
-Chromium 390x844 comparison=ok events=ok recovery=ok errors=0
-exit=0 seconds=7.260
-ALL GATES PASSED
-```
-
-### Gate total and offline browser run
-
-The first line covers the full checksum and verification command. The remaining
-lines come from `python scripts/check_standalone.py`. That check opens the built
-file with networking disabled. It covers the example changes, highlighting,
-large integers, keyboard execution, Unicode downloads, reset and dialogs.
-
-```text
-gate_exit=0 seconds=51.006
-Chromium 1440x900 offline=ok examples=ok editor=ok dialogs=ok layout=ok download=ok external=0 errors=0
-Chromium 390x844 offline=ok examples=ok editor=ok dialogs=ok layout=ok download=ok external=0 errors=0
-standalone_exit=0 seconds=7.596
-```
-
-### Additional interpreter runs
-
-These tests used separate virtual environments and a writable pytest cache.
-Only the Python tests and coverage checks were repeated across versions.
+For the optional historical comparison, use a separate, trusted copy of the
+starting snapshot. The bundle includes `output/JustYAML-incremental.patch`.
+Applying it in reverse in a **separate copy** restores the 54 earlier source
+files. From the root of that copy in Bash, keep line endings unchanged for
+the byte comparison. The Git override applies only to this command.
 
 ```bash
-python -m pytest -o cache_dir=.cache/pytest --cov=justyaml --cov-branch --cov-fail-under=100 --cov-report=term-missing -q
+git -c core.autocrlf=false apply --reverse output/JustYAML-incremental.patch
+sha256sum -c output/verification/preexisting.sha256
 ```
+
+Then supply its path as the argument to `bash scripts/verify_extended.sh`.
+Run the same workflow benchmark in each checkout with the same interpreter
+and `PYTHONHASHSEED=0`.
+
+### SHA-256 of verified files
 
 ```text
-Python 3.10.20
-456 passed in 1.35s
-exit=0 seconds=2.481
-Python 3.12.14
-456 passed in 0.94s
-exit=0 seconds=2.038
-Python 3.13.15
-456 passed in 1.00s
-exit=0 seconds=2.010
-```
-
-### Offline wheel installation
-
-A fresh virtual environment installed the wheel without contacting an index.
-An isolated Python process checked its import path, dependency metadata,
-typing marker, module bytes and the documentation in the source archive.
-It executed the Python example from `docs/TRADE_OFFS.md`. The measured time
-includes environment creation, installation and checks.
-
-```sh
-python -m venv .cache/wheel-smoke
-.cache/wheel-smoke/Scripts/python.exe -I -m pip install --no-index --no-deps dist/justyaml-0.1.0-py3-none-any.whl
-```
-
-```text
-Successfully installed justyaml-0.1.0
-installed=0.1.0 dependencies=0 py.typed=ok wheel_sources=ok sdist_docs=ok doc_examples=1
-smoke_exit=0 seconds=12.218
-```
-
-### SHA-256 of the verified files
-
-```text
-81930be32d2e5f51d548b9e61f3cd7b28e68820a4af2811769dd4579b8c06a88  dist/justyaml-0.1.0-py3-none-any.whl
-eb2a80e9cc12c01145ad385a60efbfb475a8d4902fca02e986cbfb36e681c848  dist/justyaml-0.1.0.tar.gz
-4ea478496bc2277bfbdf99703ce62102acde7dff987247a41b78c0b0c4c9ef65  output/JustYAML.html
+c8b474352f0c2d2ab3c3c891fb75bd3cf8961b64c4d7e082ac29748a74a0f938  oracle/FROZEN_SHA256.txt
+99f45e8a30366961f17dc295335a2704167b4e2966a61b9581a91de3bbb8729a  dist/justyaml-0.1.0-py3-none-any.whl
+a1c96dc6e82ca145108b257e420a24c09c0a6ac29def310d875d988aba4751f6  dist/justyaml-0.1.0.tar.gz
+24df915c66e14b445c0642bd58b08564d238c28866d470e5af8aa45b31183e07  output/JustYAML.html
+6fb0bb02b7fb4320143817226b537be11bacb5b3db8a0d2e65bc8767e8fbec4b  web/dist/justyaml.zip
 ```

@@ -1,5 +1,6 @@
 """Bounded conversions for the browser worker. No application constructors."""
 
+import base64
 import json
 import math
 import re
@@ -8,46 +9,60 @@ from itertools import zip_longest
 import yaml
 
 import justyaml
+from justyaml.scanner import decode, encoding
 
 MISSING = object()
 
 
-def as_json(value):
-    remaining = 12000
-    chars = 500000
-    active = set()
+class Projection:
+    """A fresh output budget and recursion stack for each parser result."""
 
-    def walk(obj, depth):
-        nonlocal remaining, chars
-        remaining -= 1
-        if remaining < 0 or depth > 60 or chars < 0:
+    def __init__(self):
+        self.remaining = 12000
+        self.chars = 500000
+        self.active = set()
+
+    def charge(self, text):
+        self.chars -= len(text)
+        if self.chars < 0:
+            raise ValueError("Result too large for the playground")
+        return text
+
+    def mapping(self, obj, depth):
+        result = {}
+        for key, item in obj.items():
+            if not isinstance(key, str):
+                key = json.dumps(self.walk(key, depth + 1), ensure_ascii=False)
+            if key in result:
+                raise ValueError("Keys collide in JSON")
+            self.charge(key)
+            result[key] = self.walk(item, depth + 1)
+        return result
+
+    def walk(self, obj, depth=0):
+        self.remaining -= 1
+        if self.remaining < 0 or depth > 60:
             raise ValueError("Result too large for the playground")
         if isinstance(obj, (dict, list)):
             owner = id(obj)
-            if owner in active:
+            if owner in self.active:
                 raise ValueError("Recursive alias")
-            active.add(owner)
+            self.active.add(owner)
             if isinstance(obj, list):
-                result = [walk(x, depth + 1) for x in obj]
+                result = [self.walk(x, depth + 1) for x in obj]
             else:
-                result = {}
-                for key, item in obj.items():
-                    if not isinstance(key, str):
-                        key = json.dumps(walk(key, depth + 1), ensure_ascii=False)
-                    if key in result:
-                        raise ValueError("Keys collide in JSON")
-                    chars -= len(key)
-                    result[key] = walk(item, depth + 1)
-            active.remove(owner)
+                result = self.mapping(obj, depth)
+            self.active.remove(owner)
             return result
         if isinstance(obj, float) and not math.isfinite(obj):
             return str(obj)
         if isinstance(obj, (int, float, type(None))):
             return obj
-        chars -= len(str(obj))
-        return str(obj)
+        return self.charge(str(obj))
 
-    return walk(value, 0)
+
+def as_json(value):
+    return Projection().walk(value)
 
 
 def kind(value):
@@ -120,9 +135,8 @@ def present(response):
     return json.dumps(response)
 
 
-def quote_preview(text):
+def quote_preview(tree):
     """Use the library's source edits even for keys that disappear in JSON."""
-    tree = justyaml.parse(text)
     try:
         count = tree.quote_legacy_booleans()
     except justyaml.YAMLError as exc:
@@ -135,13 +149,19 @@ def quote_preview(text):
 def compare(text):
     response = {}
     try:
-        response["events"] = "\n".join(justyaml.events(text))
-        result = justyaml.load_all(text, max_nodes=12000, preserve_floats=True)
+        tree = justyaml.parse(text)
+        response["events"] = "\n".join(justyaml.events(tree))
+        result = justyaml.load_all(tree, max_nodes=12000, preserve_floats=True)
+        response["findings"] = [
+            [w.line, w.column, w.value, w.legacy_boolean] for w in justyaml.audit(tree)
+        ]
         response["justyaml"] = as_json(result[0] if len(result) == 1 else result)
-        response["quote"] = quote_preview(text)
+        response["quote"] = quote_preview(tree)
     except (ValueError, OverflowError, RecursionError) as exc:
         response["leftError"] = str(exc)
         response.setdefault("events", str(exc))
+        if isinstance(exc, justyaml.YAMLError):
+            response["errorPosition"] = [exc.line, exc.column]
         if isinstance(exc, justyaml.LimitError):
             response["rightError"] = "Stopped at the playground resource limit"
     if "rightError" not in response:
@@ -151,3 +171,24 @@ def compare(text):
         except (yaml.YAMLError, TypeError, ValueError, RecursionError, OverflowError) as exc:
             response["rightError"] = str(exc)[:1000]
     return present(response)
+
+
+def compare_file(encoded):
+    """Keep file bytes separate from the textarea's mandatory LF normalization."""
+    raw = base64.b64decode(encoded, validate=True)
+    try:
+        text = decode(raw)
+    except justyaml.YAMLError as exc:
+        return json.dumps({"fileError": str(exc)})
+    displayed = text.replace("\r\n", "\n").replace("\r", "\n")
+    if len(displayed.encode("utf-16-le")) > 65536 * 2:
+        return json.dumps({"fileError": "File exceeds the editor limit of 65,536 UTF-16 units."})
+    codec = encoding(raw)
+    result = json.loads(compare(text))
+    result.update(fileText=displayed, codec=codec)
+    quote = result.get("quote")
+    if quote and "text" in quote:
+        quoted = quote["text"]
+        quote["encoded"] = base64.b64encode(quoted.encode(codec)).decode("ascii")
+        quote["text"] = quoted.replace("\r\n", "\n").replace("\r", "\n")
+    return json.dumps(result)

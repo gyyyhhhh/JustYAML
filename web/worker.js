@@ -12,9 +12,11 @@ async function initialize() {
   runtime.unpackArchive(pkg, "zip");
   runtime.runPython(comparison);
   const compare = runtime.globals.get("compare");
+  const compareFile = runtime.globals.get("compare_file");
   self.onmessage = ({data}) => {
     try {
-      self.postMessage({result: JSON.parse(compare(data))});
+      const response = typeof data === "string" ? compare(data) : compareFile(data.encoded);
+      self.postMessage({result: JSON.parse(response)});
     } catch (error) {
       self.postMessage({failure: error.message});
     }

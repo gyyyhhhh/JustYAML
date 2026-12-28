@@ -1,3 +1,4 @@
+import json
 import runpy
 import sys
 
@@ -54,3 +55,52 @@ def test_cli_rejects_bad_input_before_writing(monkeypatch, capsysbinary, tmp_pat
             (tmp_path / "bad.yml").write_bytes(data)
         code, out, err = invoke(monkeypatch, capsysbinary, "--quote", "bad.yml")
         assert code == 2 and not out and err.startswith(b"bad.yml: ")
+
+
+@pytest.mark.parametrize("options", [(), ("--quote",)])
+def test_cli_reports_the_first_invalid_document(monkeypatch, capsysbinary, tmp_path, options):
+    path = tmp_path / "input.yml"
+    path.write_bytes(b"key: on\nx: *missing\n---\nbad: [")
+    code, out, err = invoke(monkeypatch, capsysbinary, *options, str(path))
+    assert code == 2 and not out
+    assert b"Unknown alias at line 2, column 4" in err
+
+
+def test_json_report_is_one_complete_result(monkeypatch, capsysbinary, tmp_path):
+    path = tmp_path / "雪.yml"
+    path.write_bytes("# hi\r\n🌸: NO\n---\non: [yes]".encode("utf-16"))
+    code, out, err = invoke(monkeypatch, capsysbinary, "--json", str(path))
+    assert code == 1 and not err
+    assert json.loads(out) == {
+        "file": str(path),
+        "error": None,
+        "findings": [
+            {"line": 2, "column": 4, "value": "NO", "legacy_boolean": False},
+            {"line": 4, "column": 1, "value": "on", "legacy_boolean": True},
+            {"line": 4, "column": 6, "value": "yes", "legacy_boolean": True},
+        ],
+    }
+    path.write_bytes(b"a: true\n")
+    code, out, err = invoke(monkeypatch, capsysbinary, "--json", str(path))
+    assert code == 0 and not err
+    assert json.loads(out) == {"file": str(path), "error": None, "findings": []}
+
+
+def test_json_errors_are_structured_and_never_partial(monkeypatch, capsysbinary, tmp_path):
+    path = tmp_path / "inputs.yml"
+    code, out, err = invoke(monkeypatch, capsysbinary, "--json", str(path))
+    assert code == 2 and not err
+    assert json.loads(out)["error"]["type"] == "FileNotFoundError"
+    path.write_bytes(b"on: yes\n---\nx: 1\nx: 2\n")
+    code, out, err = invoke(monkeypatch, capsysbinary, "--json", str(path))
+    assert code == 2 and not err
+    report = json.loads(out)
+    assert report["findings"] == []
+    assert report["error"] == {
+        "type": "DuplicateKeyError",
+        "message": "Duplicate mapping key at line 4, column 1",
+        "line": 4,
+        "column": 1,
+    }
+    code, out, err = invoke(monkeypatch, capsysbinary, "--json", "--quote", str(path))
+    assert code == 2 and err and not out

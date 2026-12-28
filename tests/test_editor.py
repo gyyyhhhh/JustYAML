@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from justyaml import LimitError, YAMLError, dump, load, parse
+from justyaml import LimitError, YAMLError, dump, emitter, load, parse
 
 
 def test_mixed_newlines_and_utf8():
@@ -124,3 +124,46 @@ def test_empty_flow_pair_value_keeps_its_line():
     tree.set((0, "a"), 3)
     assert tree.render() == "[a: 3 # note\n  , b: 2]"
     assert load(tree.render()) == [{"a": 3}, {"b": 2}]
+
+
+@pytest.mark.parametrize("value", [["item"] * 6, {"a": [1, {}], "b": "a\nb"}, "\t\\\x00"])
+def test_dump_size_counts_separators_escapes_and_final_lf(monkeypatch, value):
+    expected = dump(value)
+    monkeypatch.setattr(emitter, "MAX_SIZE", len(expected))
+    assert dump(value) == expected
+    monkeypatch.setattr(emitter, "MAX_SIZE", len(expected) - 1)
+    with pytest.raises(LimitError, match="size"):
+        dump(value)
+
+
+def test_emit_stops_before_expanding_all_shared_values(monkeypatch):
+    monkeypatch.setattr(emitter, "MAX_SIZE", 96)
+    calls = []
+    original = emitter.encode
+
+    def counted(*args):
+        calls.append(args[0])
+        return original(*args)
+
+    monkeypatch.setattr(emitter, "encode", counted)
+    with pytest.raises(LimitError, match="size"):
+        dump(["large value" * 3] * 12)
+    assert 0 < len(calls) < 10
+    calls.clear()
+    with pytest.raises(LimitError, match="size"):
+        dump(["large value"] * 1000)
+    assert not calls
+    with pytest.raises(LimitError, match="size"):
+        dump("x" * 97)
+
+
+def test_batch_too_large_to_render_is_atomic(monkeypatch):
+    monkeypatch.setattr(emitter, "MAX_SIZE", 72)
+    raw = b"items: [0, 1, 2, 3, 4]\r\n"
+    tree = parse(raw)
+    with pytest.raises(LimitError, match="size"):
+        tree.set_many((("items", i), "x" * 40) for i in range(5))
+    assert tree.render() == raw
+    with pytest.raises(LimitError, match="size"):
+        tree.add(("items", 2), "x" * 80)
+    assert tree.render() == raw
