@@ -20,6 +20,8 @@ class YAMLError(ValueError):
     """An invalid document, unsupported conversion or resource limit."""
 
     def __init__(self, message: str, source: str = "", offset: int = 0) -> None:
+        self.reason = message
+        self.offset = offset
         self.line, self.column = location(source, offset)
         super().__init__(f"{message} at line {self.line}, column {self.column}")
 

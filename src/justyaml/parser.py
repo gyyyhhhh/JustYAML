@@ -53,22 +53,26 @@ class Parser(FlowParser):
                 self.end_line()
                 need_marker = False
                 continue
-            directives = self.peek() == "%" and self.column() == 0
-            if need_marker and not self.marker("---"):
-                self.error("Expected document boundary")
-            self.directives()
-            start = self.marker("---")
-            if directives and not start:
-                self.error("Expected --- after directives")
-            if start:
-                self.i += 3
-            root = self.block(-1, "marker" if start else "root", 0)
-            end = self.marker("...")
-            if end:
-                self.i += 3
-                self.end_line()
-            need_marker = not end
-            yield Document(root, start, end)
+            doc = self._document(need_marker)
+            need_marker = not doc.explicit_end
+            yield doc
+
+    def _document(self, need_marker: bool) -> Document:
+        directives = self.peek() == "%" and self.column() == 0
+        if need_marker and not self.marker("---"):
+            self.error("Expected document boundary")
+        self.directives()
+        start = self.marker("---")
+        if directives and not start:
+            self.error("Expected --- after directives")
+        if start:
+            self.i += 3
+        root = self.block(-1, "marker" if start else "root", 0)
+        end = self.marker("...")
+        if end:
+            self.i += 3
+            self.end_line()
+        return Document(root, start, end)
 
     def properties(self) -> Properties:
         props = Properties()
@@ -105,27 +109,44 @@ class Parser(FlowParser):
             insert = start + len(self.text[start : self.i].rstrip(SPACE))
             outer = Properties(outer.anchor or props.anchor, outer.tag or props.tag)
 
+        compact = (fresh or context in ("item", "explicit")) and "\t" not in self.text[
+            line_start if fresh else before : start
+        ]
+        node = self._block_content(
+            parent, depth, indent, start, sequence, indentless, compact, props
+        )
+        return self.decorate(node, outer)
+
+    def _block_content(
+        self,
+        parent: int,
+        depth: int,
+        indent: int,
+        start: int,
+        sequence: bool,
+        indentless: bool,
+        compact: bool,
+        props: Properties,
+    ) -> Node:
+        """Disambiguate an atom from the first key of a block mapping."""
         if self.peek() in "|>":
             scalar = block_scalar(self, parent)
-            return self.decorate(self.decorate(scalar, props), outer)
+            return self.decorate(scalar, props)
         key: Node | None = None
         if not sequence and not self.indicator("?"):
             key = self.decorate(self.atom(parent, depth, False), props)
             self.spaces()
             if not self.indicator(":"):
                 self.finish_atom()
-                return self.decorate(key, outer)
+                return key
             self.check_key(start)
-        compact = fresh or context in ("item", "explicit")
-        prefix = self.text[line_start if fresh else before : start]
-        if not compact or "\t" in prefix or (props.any() and key is None):
+        if not compact or (props.any() and key is None):
             self.error("Invalid block collection placement")
-        node = (
+        return (
             self.sequence(indent, depth, indentless)
             if sequence
             else self.mapping(indent, depth, start, key)
         )
-        return self.decorate(node, outer)
 
     def finish_atom(self) -> None:
         """A standalone block atom may be followed only by a separated comment."""
@@ -156,6 +177,17 @@ class Parser(FlowParser):
             indentless=indentless,
         )
 
+    def _implicit_key(self, indent: int, depth: int) -> Node:
+        pos = self.i
+        if self.text[pos] in "&!":
+            props = self.properties()
+            key = self.decorate(self.atom(indent, depth + 1, False), props)
+        else:
+            key = self.atom(indent, depth + 1, False)
+        self.spaces()
+        self.check_key(pos)
+        return key
+
     def mapping(self, indent: int, depth: int, start: int, first: Node | None) -> Node:
         children: list[Node] = []
         starts = []
@@ -167,15 +199,8 @@ class Parser(FlowParser):
                 key = self.block(indent, "explicit", depth + 1)
                 has_value = self.column() == indent and self.indicator(":")
             else:
-                if first is not None:
-                    key = first
-                    first = None
-                else:
-                    pos = self.i
-                    props = self.properties()
-                    key = self.decorate(self.atom(indent, depth + 1, False), props)
-                    self.spaces()
-                    self.check_key(pos)
+                key = first or self._implicit_key(indent, depth)
+                first = None
                 if not self.indicator(":"):
                     self.error("Expected ':' after key")
                 has_value = True

@@ -33,6 +33,32 @@ def join_lines(lines: list[str], folded: bool, final_break: bool, chomp: str) ->
     return "".join(result)
 
 
+def _body(scan: Scanner, parent: int, indent: int | None) -> tuple[list[str], bool]:
+    """Detect implicit indentation and consume only the lines owned by this scalar."""
+    lines = []
+    lead = 0
+    final_break = False
+    while not scan.boundary():
+        end = scan.line_end()
+        raw = scan.text[scan.i : end]
+        spaces = len(raw) - len(raw.lstrip(" "))
+        if spaces < len(raw):
+            if indent is None:
+                if spaces > parent and lead > spaces:
+                    scan.error("Over-indented leading blank line")
+                indent = max(parent + 1, spaces)
+            if spaces < indent:
+                if raw[spaces] == "\t":
+                    scan.error("Tab in block scalar indentation")
+                break
+        else:
+            lead = max(lead, spaces)
+        lines.append(raw[indent:] if indent is not None else "")
+        final_break = end < len(scan.text) or spaces == len(raw)
+        scan.i = min(end + 1, len(scan.text))
+    return lines, final_break
+
+
 def block_scalar(scan: Scanner, parent: int) -> Node:
     start = scan.i
     end = scan.line_end()
@@ -43,27 +69,7 @@ def block_scalar(scan: Scanner, parent: int) -> Node:
     scan.i = min(end + 1, len(scan.text))
     digit = flags.strip("+-")
     indent = max(0, parent) + int(digit) if digit else None
-    lines = []
-    lead = 0
-    final_break = False
-    while not scan.boundary():
-        end = scan.line_end()
-        raw = scan.text[scan.i : end]
-        spaces = len(raw) - len(raw.lstrip(" "))
-        if raw.strip(" "):
-            if indent is None:
-                if spaces > parent and lead > spaces:
-                    scan.error("Over-indented leading blank line")
-                indent = max(parent + 1, spaces)
-            if spaces < indent:
-                if raw[spaces] == "\t":
-                    scan.error("Tab in block scalar indentation")
-                break
-        elif indent is None:
-            lead = max(lead, spaces)
-        lines.append(raw[indent:] if indent is not None else "")
-        final_break = end < len(scan.text) or not raw.strip(" ")
-        scan.i = min(end + 1, len(scan.text))
+    lines, final_break = _body(scan, parent, indent)
     value = join_lines(lines, style == ">", final_break, flags)
     node = Node("scalar", start, scan.i, value, style)
     scan.trivia()

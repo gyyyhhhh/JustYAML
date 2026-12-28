@@ -35,15 +35,16 @@ NAN = {".nan", ".NaN", ".NAN"}
 CORE_TAGS = {"int", "bool", "float", "str", "null", "map", "seq"}
 
 
+def _core_tag(node: Node) -> str:
+    tag = node.tag.removeprefix(PREFIX)
+    return tag if node.tag.startswith(PREFIX) and tag in CORE_TAGS else "str"
+
+
 def scalar(node: Node, text: str, *, preserve_floats: bool = True) -> Scalar:
     """Resolve a scalar without interpreting names outside the Core schema."""
     s = node.value
-    tag = ""
-    if node.tag:
-        tag = node.tag.removeprefix(PREFIX)
-        if not node.tag.startswith(PREFIX) or tag not in CORE_TAGS or tag == "str":
-            return s
-    elif node.style != ":":
+    tag = _core_tag(node) if node.tag else ""
+    if tag == "str" or (not tag and node.style != ":"):
         return s
     if tag in ("", "null") and s in NULL:
         return None
@@ -68,22 +69,27 @@ def _number(node: Node, text: str, tag: str, preserve_floats: bool) -> int | flo
                 raise LimitError("Integer digit limit exceeded", text, node.start)
             return int(s, base)
     if tag in ("", "float"):
-        if INFINITY.fullmatch(s):
-            return -math.inf if s.startswith("-") else math.inf
-        if s in NAN:
-            return math.nan
-        if FLOAT.fullmatch(s):
-            value = float(s)
-            # Normalize only implicit whole decimals, preserving explicit types and -0.0.
-            if (
-                not preserve_floats
-                and not tag
-                and WHOLE.fullmatch(s)
-                and abs(value) < 2**53
-                and (value or not s.startswith("-"))
-            ):
-                return int(value)
-            return value
+        return _float(s, tag, preserve_floats)
+    return None
+
+
+def _float(s: str, tag: str, preserve_floats: bool) -> int | float | None:
+    if INFINITY.fullmatch(s):
+        return -math.inf if s.startswith("-") else math.inf
+    if s in NAN:
+        return math.nan
+    if FLOAT.fullmatch(s):
+        value = float(s)
+        # Normalize only implicit whole decimals, preserving explicit types and -0.0.
+        if (
+            not preserve_floats
+            and not tag
+            and WHOLE.fullmatch(s)
+            and abs(value) < 2**53
+            and (value or not s.startswith("-"))
+        ):
+            return int(value)
+        return value
     return None
 
 
@@ -177,35 +183,40 @@ class Resolver:
         if node.tag.startswith(PREFIX) and tag in CORE_TAGS and tag != node.kind:
             raise YAMLError("Collection has an incompatible tag", self.text, node.start)
         before_children = self.remaining
-        depth = 0
-        height = 0
-        value: Value
         if node.kind == "seq":
-            seq: list[Value] = []
-            for child in node.children:
-                item = self.resolve(child)
-                depth = max(depth, item.depth)
-                height = max(height, item.height + 1)
-                seq.append(item.value)
-            value = seq
+            value, depth, height = self._sequence(node)
         else:
-            mapping: dict[Hashable, Value] = {}
-            children = iter(node.children)
-            for key_node in children:
-                key = self.resolve(key_node)
-                name = hashable(key.value)
-                if self.strict and name in mapping:
-                    raise DuplicateKeyError("Duplicate mapping key", self.text, key_node.start)
-                item = self.resolve(next(children))
-                mapping[name] = item.value
-                depth = max(depth, key.depth, item.depth)
-                height = max(height, key.height + 1, item.height + 1)
-            value = mapping
+            value, depth, height = self._mapping(node)
         # The syntax depth of an alias omits its target. Bound the actual
         # collection height before it can be used as a compound key.
         if height > MAX_DEPTH:
             raise LimitError("Expanded collection nesting exceeded", self.text, node.start)
         return Resolved(value, 1 + before_children - self.remaining, depth, height)
+
+    def _sequence(self, node: Node) -> tuple[Value, int, int]:
+        depth = height = 0
+        seq: list[Value] = []
+        for child in node.children:
+            item = self.resolve(child)
+            depth = max(depth, item.depth)
+            height = max(height, item.height + 1)
+            seq.append(item.value)
+        return seq, depth, height
+
+    def _mapping(self, node: Node) -> tuple[Value, int, int]:
+        depth = height = 0
+        mapping: dict[Hashable, Value] = {}
+        children = iter(node.children)
+        for key_node in children:
+            key = self.resolve(key_node)
+            name = hashable(key.value)
+            if self.strict and name in mapping:
+                raise DuplicateKeyError("Duplicate mapping key", self.text, key_node.start)
+            item = self.resolve(next(children))
+            mapping[name] = item.value
+            depth = max(depth, key.depth, item.depth)
+            height = max(height, key.height + 1, item.height + 1)
+        return mapping, depth, height
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-import json
-import math
 import re
 from collections.abc import Hashable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import cast
 
-from . import layout
+from . import layout, serialize
 from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError, location
 from .parser import Parser
-from .resolver import LEGACY, Resolver, Scalar, Value, legacy_scalars, scalar
-from .scanner import MAX_DEPTH, MAX_SIZE, decode, encoding
+from .resolver import Resolver, Scalar, Value, legacy_scalars, scalar
+from .scanner import MAX_SIZE, decode, encoding
 
-PLAIN = re.compile(r"[A-Za-z_][A-Za-z_0-9./-]*")
 BREAKS = re.compile(r"\r\n|\r|\n")
 _KeyIndexes = dict[int, dict[Hashable, int]]
 _Collection = list[Value] | dict[Hashable, Value]
@@ -32,83 +29,41 @@ class _Edit:
 
 
 def encode(value: Scalar, style: str = "") -> str:
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        if value.bit_length() > 2100:
-            raise LimitError("Integer too large to emit")
-        return str(value)
-    if isinstance(value, float):
-        if math.isnan(value):
-            return ".nan"
-        if math.isinf(value):
-            return "-.inf" if value < 0 else ".inf"
-        # The default loader normalizes plain whole decimals to integers.
-        text = repr(value)
-        return text + "e0" if text.endswith(".0") else text
-    if not isinstance(value, str):
-        raise TypeError("Expected a scalar")
-    if len(value) > MAX_SIZE:
-        raise LimitError("Output size limit exceeded")
-    return _encode_string(value, style)
-
-
-def _encode_string(value: str, style: str) -> str:
-    """Preserve the preferred style when the resulting token remains a string."""
-    if style == "'" and value.isprintable():
-        return "'" + value.replace("'", "''") + "'"
-    if (
-        style in ("", ":")
-        and PLAIN.fullmatch(value)
-        and not LEGACY.fullmatch(value)
-        and scalar(Node("scalar", 0, len(value), value, ":"), value) == value
-    ):
-        return value
-    if re.search(r"[\ud800-\udfff]", value):
-        raise YAMLError("Surrogate in scalar")
-    result = json.dumps(value, ensure_ascii=False)
-    return re.sub(r"[\x7f-\x9f\ufffe\uffff]", lambda m: f"\\u{ord(m[0]):04x}", result)
+    """Encode one scalar, honoring the editor's output limit."""
+    return serialize.encode(value, style, MAX_SIZE)
 
 
 def dump(value: object) -> str:
     """Serialize a scalar or a nested list, tuple or dictionary, with a final LF."""
-    budget = 100_000
-    remaining = MAX_SIZE - 1  # Final line break.
+    return serialize.dump(value, encode, MAX_SIZE)
 
-    def charge(size: int) -> None:
-        nonlocal remaining
-        remaining -= size
-        if remaining < 0:
-            raise LimitError("Output size limit exceeded")
 
-    def emit(obj: Any, depth: int) -> str:
-        nonlocal budget
-        budget -= 1
-        if budget < 0 or depth > MAX_DEPTH:
-            raise LimitError("Emission limit exceeded or recursive value")
-        if isinstance(obj, (list, tuple)):
-            charge(2 + 2 * max(0, len(obj) - 1))  # Brackets and separators.
-            return "[" + ", ".join(emit(v, depth + 1) for v in obj) + "]"
-        if isinstance(obj, dict):
-            charge(2 + 2 * max(0, len(obj) - 1) + 2 * len(obj))  # Also count ": ".
-            pairs = (emit(k, depth + 1) + ": " + emit(v, depth + 1) for k, v in obj.items())
-            return "{" + ", ".join(pairs) + "}"
-        token = encode(obj)
-        charge(len(token))
-        return token
-
-    return emit(value, 0) + "\n"
+def _block_suffix(body: str) -> str:
+    first = BREAKS.search(body)
+    header = body[: first.start()] if first else body
+    sep = re.search(r"[ \t]+#", header)
+    comment = header[sep.start() :] if sep else ""
+    # An all-blank scalar owns the header break and all indentation.
+    # Only the last physical terminator separates it from the next node.
+    content = body[len(header) :].rstrip(" \t\r\n")
+    if content:
+        trailing = BREAKS.search(body, len(header) + len(content))
+    else:
+        trailing = re.search(r"(?:\r\n?|\n)\Z", body)
+    return comment + (body[trailing.start() :] if trailing else "")
 
 
 class Stream:
     """Concrete syntax with original trivia, line endings and immutable node snapshots."""
 
     def __init__(self, data: str | bytes, *, validate: bool = False) -> None:
-        self._encoding = encoding(data) if isinstance(data, bytes) else None
-        self._raw = decode(data)
-        parser = Parser(self._raw)
+        codec = encoding(data) if isinstance(data, bytes) else None
+        self._from_raw(decode(data), codec, validate)
+
+    def _from_raw(self, raw: str, codec: str | None, validate: bool) -> None:
+        self._raw = raw
+        self._encoding = codec
+        parser = Parser(raw)
         self.text = parser.text
         documents = parser.documents()
         if validate:
@@ -130,7 +85,13 @@ class Stream:
             yield position + shift
 
     def _candidate(self, raw: str, *, validate: bool = False) -> Stream:
-        return Stream(raw.encode(self._encoding) if self._encoding else raw, validate=validate)
+        # The source encoding is fixed for the lifetime of an edit. Check its
+        # byte length without re-detecting a codec from the new first token.
+        if len(raw) > MAX_SIZE or (self._encoding and len(raw.encode(self._encoding)) > MAX_SIZE):
+            raise LimitError("Input size limit exceeded")
+        candidate = Stream.__new__(Stream)
+        candidate._from_raw(raw, self._encoding, validate)
+        return candidate
 
     def _commit(self, candidate: Stream) -> None:
         self._raw, self.text, self.documents = candidate._raw, candidate.text, candidate.documents
@@ -167,6 +128,17 @@ class Stream:
         self._commit(self._candidate('"'.join(pieces), validate=True))
         return count
 
+    def _key_index(self, node: Node, indexes: _KeyIndexes) -> dict[Hashable, int]:
+        """Index only visited mappings, once per syntax snapshot."""
+        if id(node) not in indexes:
+            keys: dict[Hashable, int] = {}
+            for i in range(0, len(node.children), 2):
+                key = node.children[i]
+                if key.kind == "scalar":
+                    keys.setdefault(scalar(key, self.text), i)
+            indexes[id(node)] = keys
+        return indexes[id(node)]
+
     def _walk(
         self, path: Sequence[Hashable], document: int, indexes: _KeyIndexes
     ) -> tuple[Node, Node | None]:
@@ -178,15 +150,7 @@ class Stream:
                     raise TypeError("A sequence index must be an integer")
                 node = node.children[part]
             elif node.kind == "map":
-                # Index only visited mappings, once per syntax snapshot.
-                if id(node) not in indexes:
-                    keys: dict[Hashable, int] = {}
-                    for i in range(0, len(node.children), 2):
-                        key = node.children[i]
-                        if key.kind == "scalar":
-                            keys.setdefault(scalar(key, self.text), i)
-                    indexes[id(node)] = keys
-                index = indexes[id(node)][part]
+                index = self._key_index(node, indexes)[part]
                 child = node.children[index + 1]
                 # With no colon, the zero-width value touches the end of the key.
                 if child.start == node.children[index].end:
@@ -222,21 +186,7 @@ class Stream:
         elif start == end:
             token = " " + token
         elif node.style in "|>":
-            body = self._raw[start:end]
-            first = BREAKS.search(body)
-            header = body[: first.start()] if first else body
-            sep = re.search(r"[ \t]+#", header)
-            if sep:
-                token += header[sep.start() :]
-            # An all-blank scalar owns the header break and all indentation.
-            # Only the last physical terminator separates it from the next node.
-            content = body[len(header) :].rstrip(" \t\r\n")
-            if content:
-                trailing = BREAKS.search(body, len(header) + len(content))
-            else:
-                trailing = re.search(r"(?:\r\n?|\n)\Z", body)
-            if trailing:
-                token += body[trailing.start() :]
+            token += _block_suffix(self._raw[start:end])
         return start, end, token
 
     def _splice(self, edits: Sequence[_Edit | layout.Change]) -> Stream:

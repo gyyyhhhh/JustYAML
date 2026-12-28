@@ -44,21 +44,26 @@ def _ends_in_block(node: Node) -> bool:
     return node.style in ("|", ">")
 
 
-def insert(text: str, node: Node, index: int, token: str) -> list[Change]:
+def _flow_insert(node: Node, index: int, token: str) -> list[Change]:
     starts = node.entry_starts
+    if not starts:
+        return [Change(node.end - 1, node.end - 1, token)]
+    if starts[0] == node.start:
+        # A bare pair inside a flow sequence needs braces for a second key.
+        return [
+            Change(node.start, node.start, "{"),
+            Change(node.end, node.end, ", " + token + "}"),
+        ]
+    if index < len(starts):
+        return [Change(starts[index], starts[index], token + ", ")]
+    end = node.children[-1].end
+    return [Change(end, end, ", " + token)]
+
+
+def insert(text: str, node: Node, index: int, token: str) -> list[Change]:
     if node.style:
-        if not starts:
-            return [Change(node.end - 1, node.end - 1, token)]
-        if starts[0] == node.start:
-            # A bare pair inside a flow sequence needs braces for a second key.
-            return [
-                Change(node.start, node.start, "{"),
-                Change(node.end, node.end, ", " + token + "}"),
-            ]
-        if index < len(starts):
-            return [Change(starts[index], starts[index], token + ", ")]
-        end = node.children[-1].end
-        return [Change(end, end, ", " + token)]
+        return _flow_insert(node, index, token)
+    starts = node.entry_starts
 
     indent = " " * (node.start - _line_start(text, node.start))
     if node.kind == "seq":
@@ -83,7 +88,7 @@ def _flow_remove(text: str, node: Node, index: int) -> list[Change]:
     start, end = starts[index], _entry_end(node, index)
     if starts[0] == node.start:
         return [Change(start, end, "{}")]
-    if index and index + 1 == len(starts):
+    if index > 0 and index + 1 == len(starts):
         # The previous separator belongs to the last entry. Retain any
         # trailing comma and the original spaces on both sides of it.
         previous = _entry_end(node, index - 1)
@@ -121,7 +126,7 @@ def remove(text: str, node: Node, index: int) -> list[Change]:
         if not text[right:following].strip(" "):
             return [Change(start, following)]
         return [Change(start, right - 1)]
-    if text[right - 1] != "\n" and text[_entry_end(node, index - 1) - 1] != "\n":
+    if index > 0 and text[right - 1] != "\n" and text[_entry_end(node, index - 1) - 1] != "\n":
         # Last entry in a file with no terminal newline. Never remove a break
         # that contributes to a preceding block scalar's value.
         left -= 1

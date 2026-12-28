@@ -240,6 +240,23 @@ class Scanner:
                 parts.append(self.fold(parent, True) if self.peek() == "\n" else self.escape())
         return Node("scalar", start, self.i, "".join(parts), quote)
 
+    def _plain_breaks(self, parent: int, flow: bool) -> int:
+        """Look ahead for a folded continuation, returning zero at a boundary."""
+        count = 0
+        while self.peek() == "\n":
+            self.i += 1
+            self.spaces()
+            count += 1
+        if (
+            self.boundary()
+            or not self.indented(parent)
+            or self.peek() == "#"
+            or (flow and self.peek() in FLOW)
+            or self.indicator(":", flow)
+        ):
+            return 0
+        return count
+
     def plain(self, parent: int, flow: bool) -> Node:
         start = self.i
         lead = self.peek()
@@ -257,18 +274,8 @@ class Scanner:
             end = line + len(content)
             if not stop or stop[0] != "\n":
                 break
-            count = 0
-            while self.peek() == "\n":
-                self.i += 1
-                self.spaces()
-                count += 1
-            if (
-                self.boundary()
-                or not self.indented(parent)
-                or self.peek() == "#"
-                or (flow and self.peek() in FLOW)
-                or self.indicator(":", flow)
-            ):
+            count = self._plain_breaks(parent, flow)
+            if not count:
                 break
             parts.extend((content, " " if count == 1 else "\n" * (count - 1)))
         self.i = end
