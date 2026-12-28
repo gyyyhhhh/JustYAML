@@ -99,7 +99,11 @@ def trial(rng, number):
     before = tree.documents
     try:
         with tree.transaction() as staged:
-            staged.add(("items", index), {"values": seq})
+            staged.add(("items", index), {"values": seq}, style="block")
+            staged.rename(("items", index, "values"), "fields")
+            assert staged.exists(("items", index, "fields"))
+            staged.replace(("items", index), word)
+            assert fingerprint(staged.get(("items", index))) == fingerprint(word)
             staged.remove(("cfg",))  # The surviving alias must abort the whole draft.
     except yaml.YAMLError as error:
         assert "Removing this anchor" in str(error)
@@ -114,6 +118,23 @@ def trial(rng, number):
         draft.remove(("items", index))
         del model["items"][index]
         check(draft)
+        assert draft.render() == data
+        draft.add(("cfg", "temp"), {"values": seq}, style="block")
+        model["cfg"]["temp"] = {"values": seq}
+        check(draft)
+        draft.rename(("cfg", "temp"), "fields")
+        model["cfg"]["fields"] = model["cfg"].pop("temp")
+        assert not draft.exists(("cfg", "temp"))
+        check(draft)
+        draft.replace(("cfg", "fields"), word)
+        model["cfg"]["fields"] = word
+        check(draft)
+        draft.replace(("cfg", "fields"), [word, seq], style="block")
+        model["cfg"]["fields"] = [word, seq]
+        assert fingerprint(draft.get(("cfg", "fields"))) == fingerprint([word, seq])
+        check(draft)
+        draft.remove(("cfg", "fields"))
+        del model["cfg"]["fields"]
         assert draft.render() == data
         draft.add(("cfg", key), seq)
         model["cfg"][key] = copy.deepcopy(seq)
@@ -146,7 +167,7 @@ def main():
             print(f"Reproduce with --seed {seed} --cases 1", file=sys.stderr)
             raise
     print(
-        f"seed={args.seed} cases={args.cases} observations={args.cases * 8} "
+        f"seed={args.seed} cases={args.cases} observations={args.cases * 12} "
         f"committed={args.cases} rolled_back={args.cases} sha256={digest.hexdigest()}"
     )
 

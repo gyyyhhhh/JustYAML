@@ -25,6 +25,25 @@ def _line_start(text: str, offset: int) -> int:
     return start + int(text.startswith("\ufeff", start))
 
 
+def column(text: str, node: Node) -> int:
+    return node.start - _line_start(text, node.start)
+
+
+def placement(text: str, node: Node, parent: Node | None) -> tuple[int, bool]:
+    """Choose a block column and whether the first token must move down a line."""
+    left = _line_start(text, node.start)
+    prefix = text[left : node.start].rstrip(" \t")
+    if not prefix or (
+        parent
+        and parent.kind == "seq"
+        and not node.anchor
+        and not node.tag
+        and prefix.endswith("-")
+    ):
+        return node.start - left, False
+    return (column(text, parent) + 2 if parent else 0), True
+
+
 def _after_line(text: str, end: int) -> int:
     # A block scalar's end can already own the physical line break.
     if text[end - 1] == "\n":
@@ -65,7 +84,7 @@ def insert(text: str, node: Node, index: int, token: str) -> list[Change]:
         return _flow_insert(node, index, token)
     starts = node.entry_starts
 
-    indent = " " * (node.start - _line_start(text, node.start))
+    indent = " " * column(text, node)
     if node.kind == "seq":
         token = "- " + token
     elif node.end == len(text) and not text.endswith("\n") and _ends_in_block(node):

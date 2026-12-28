@@ -57,17 +57,22 @@ def values(rng):
 
 def main():
     assert Path(yaml.__file__).is_relative_to(WHEEL)
+    for style in ("flow", "block"):
+        check(style)
+
+
+def check(style):
     digest = hashlib.sha256()
     total = 0
     for value in values(random.Random(SEED)):
-        text = yaml.dump(value)
+        text = yaml.dump(value, style=style)
         result = yaml.load(text)
         assert fingerprint(value) == fingerprint(result), (total, value, text, result)
         digest.update(text.encode("utf-8"))
         total += 1
     assert total == 1112064 // 256 + 110000
     print(
-        f"wheel={WHEEL.name} unicode_scalars=1112064 group=256 float64=50000 strings=50000 "
+        f"wheel={WHEEL.name} style={style} unicode_scalars=1112064 group=256 float64=50000 strings=50000 "
         f"nested=10000 seed={SEED} roundtrips={total} sha256={digest.hexdigest()}"
     )
 

@@ -34,7 +34,7 @@ def collections(node, value, path=()):
                 yield from collections(node.children[2 * i + 1], item, path + (key,))
 
 
-def check_target(tree, expected, index, path, key, *, restored=None):
+def check_target(tree, expected, index, path, key, *, restored=None, style="flow"):
     trial = copy.copy(tree)
     reference = copy.deepcopy(expected)
     parent = reference[index]
@@ -45,9 +45,12 @@ def check_target(tree, expected, index, path, key, *, restored=None):
     else:
         parent.insert(key, VALUE)
     target = path + (key,)
-    trial.add(target, VALUE, document=index)
+    trial.add(target, VALUE, document=index, style=style)
+    assert trial.exists(target, document=index) and trial.get(target, document=index) == VALUE
     assert justyaml.load_all(trial.render()) == reference
     trial.remove(target, document=index)
+    if isinstance(parent, dict):
+        assert not trial.exists(target, document=index)
     assert justyaml.load_all(trial) == expected
     original = tree.render() if restored is None else restored
     assert trial.render() == original, (trial.render(), original)
@@ -105,6 +108,7 @@ def check_append(tree, expected, index, path, node):
             return False
         raise AssertionError("Missing protection for the final block scalar")
     check_target(tree, expected, index, path, len(node.children))
+    check_target(tree, expected, index, path, len(node.children), style="block")
     return True
 
 
@@ -150,10 +154,47 @@ def check_deletions(tree, expected, index, data):
     return removed, nested, protected
 
 
+def check_model(tree, expected):
+    """Run new operations in a draft and compare each transition to a private model."""
+    if not expected:
+        # Two Home Assistant files consist entirely of comments.
+        assert not tree.exists(()) and tree.get((), "missing") == "missing"
+        try:
+            tree.add((KEY,), VALUE, style="block")
+        except IndexError:
+            return
+        raise AssertionError("A comment-only input has no collection")
+    model = copy.deepcopy(expected)
+    original = tree.documents
+    renamed = KEY + "-renamed"
+    collision = False
+    try:
+        with tree.transaction() as draft:
+            draft.add((KEY,), VALUE, style="block")
+            model[0][KEY] = VALUE
+            assert justyaml.load_all(draft.render()) == model
+            draft.rename((KEY,), renamed)
+            model[0][renamed] = model[0].pop(KEY)
+            assert not draft.exists((KEY,)) and draft.get((renamed,)) == VALUE
+            assert justyaml.load_all(draft.render()) == model
+            for new in ["NO", [VALUE], {"mode": "off"}]:
+                draft.replace((renamed,), new, style="block")
+                model[0][renamed] = new
+                assert draft.get((renamed,)) == new
+                assert justyaml.load_all(draft.render()) == model
+            collision = True
+            draft.rename((renamed,), next(iter(expected[0])))
+    except justyaml.DuplicateKeyError:
+        assert collision and tree.documents is original
+        return
+    raise AssertionError("A duplicate rename must roll back the draft")
+
+
 def check_file(task):
     name, data, exhaustive = task
     tree = justyaml.parse(data)
     expected = justyaml.load_all(data)
+    check_model(tree, expected)
     count = refused = 0
     removed = nested = protected = 0
     for index, document in enumerate(tree.documents):
@@ -165,6 +206,7 @@ def check_file(task):
         for path, key, node in collections(document.root, expected[index]):
             try:
                 check_target(tree, expected, index, path, key)
+                check_target(tree, expected, index, path, key, style="block")
                 if exhaustive and key == 0 and node.children:
                     appended = check_append(tree, expected, index, path, node)
                     count += appended
@@ -197,6 +239,10 @@ def main():
         f"files={len(tasks)} edited_files={sum(bool(n) for n in results)} "
         f"additions={sum(results)} removals={sum(results)} byte_restorations={sum(results)} "
         f"protected_appends={sum(refused)}"
+    )
+    print(
+        f"block_roundtrips={sum(results)} model_checks={len(tasks)} "
+        f"rename_replace_rollbacks={sum(bool(n) for n in results)} comment_only=2"
     )
     assert len(tasks) == 1161
     if args.all:

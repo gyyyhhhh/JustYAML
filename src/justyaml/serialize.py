@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
 
 from .model import LimitError, Node, YAMLError
-from .resolver import LEGACY, Scalar, scalar
+from .resolver import DEFAULT_MAX_NODES, LEGACY, Scalar, scalar
 from .scanner import MAX_DEPTH
 
 PLAIN = re.compile(r"[A-Za-z_][A-Za-z_0-9./-]*")
@@ -60,31 +60,123 @@ def _encode_string(value: str, style: str, limit: int) -> str:
     return re.sub(r"[\x7f-\x9f\ufffe\uffff]", lambda m: f"\\u{ord(m[0]):04x}", result)
 
 
-def dump(value: object, encoder: Callable[[Scalar], str], limit: int) -> str:
-    """Serialize a scalar or a nested list, tuple or dictionary, with a final LF."""
-    budget = 100_000
-    remaining = limit - 1  # Final line break.
+Style = Literal["flow", "block"]
 
-    def charge(size: int) -> None:
-        nonlocal remaining
-        remaining -= size
-        if remaining < 0:
+
+def check_style(style: Style) -> None:
+    if style not in ("flow", "block"):
+        raise ValueError("style must be 'flow' or 'block'")
+
+
+def block_collection(value: object) -> bool:
+    return isinstance(value, (dict, list, tuple)) and bool(value)
+
+
+def _order(row: tuple[str, Any, Any]) -> tuple[str, Any]:
+    """Sort simple keys by value. Use YAML spelling for compound or mixed keys."""
+    token, _, key = row
+    return type(key).__name__, key if isinstance(key, (int, float, str)) else token
+
+
+class Writer:
+    """Reserve output space before joining children or allocating indentation."""
+
+    def __init__(
+        self,
+        encoder: Callable[[Scalar], str],
+        limit: int,
+        indent: int,
+        sort_keys: bool,
+        style: Style,
+    ) -> None:
+        check_style(style)
+        if type(indent) is not int or indent < 1:
+            raise ValueError("indent must be a positive integer")
+        self.encode = encoder
+        self.indent = indent
+        self.sort_keys = sort_keys
+        self.remaining = limit - 1
+        self.nodes = DEFAULT_MAX_NODES
+        self.block = style == "block"
+
+    def charge(self, count: int) -> None:
+        self.remaining -= count
+        if self.remaining < 0:
             raise LimitError("Output size limit exceeded")
 
-    def emit(obj: Any, depth: int) -> str:
-        nonlocal budget
-        budget -= 1
-        if budget < 0 or depth > MAX_DEPTH:
+    def newline(self, column: int) -> str:
+        self.charge(1 + column)
+        return "\n" + " " * column
+
+    def emit(self, obj: Any, depth: int, column: int, block: bool) -> str:
+        self.nodes -= 1
+        if self.nodes < 0 or depth > MAX_DEPTH:
             raise LimitError("Emission limit exceeded or recursive value")
         if isinstance(obj, (list, tuple)):
-            charge(2 + 2 * max(0, len(obj) - 1))  # Brackets and separators.
-            return "[" + ", ".join(emit(v, depth + 1) for v in obj) + "]"
-        if isinstance(obj, dict):
-            charge(2 + 2 * max(0, len(obj) - 1) + 2 * len(obj))  # Also count ": ".
-            pairs = (emit(k, depth + 1) + ": " + emit(v, depth + 1) for k, v in obj.items())
-            return "{" + ", ".join(pairs) + "}"
-        token = encoder(obj)
-        charge(len(token))
+            if block and obj:
+                return self.sequence(obj, depth, column)
+            self.charge(2 + 2 * max(0, len(obj) - 1))
+            return "[" + ", ".join(self.emit(v, depth + 1, 0, False) for v in obj) + "]"
+        if isinstance(obj, (dict, frozenset)):
+            return self.mapping(obj, depth, column, block)
+        token = self.encode(obj)
+        self.charge(len(token.encode("utf-8")) if self.block else len(token))
         return token
 
-    return emit(value, 0) + "\n"
+    def sequence(self, seq: Sequence[Any], depth: int, column: int) -> str:
+        self.charge(2 * len(seq))  # "- " at the start of each entry.
+        parts: list[str] = []
+        for item in seq:
+            if parts:
+                parts.append(self.newline(column))
+            parts.append("- " + self.emit(item, depth + 1, column + 2, True))
+        return "".join(parts)
+
+    def mapping(
+        self, obj: dict[Any, Any] | frozenset[Any], depth: int, column: int, block: bool
+    ) -> str:
+        if len(obj) * 2 > self.nodes:
+            raise LimitError("Emission limit exceeded or recursive value")
+        if not block or not obj:
+            self.charge(2 + 2 * max(0, len(obj) - 1) + 2 * len(obj))
+        pairs = obj.items() if isinstance(obj, dict) else obj
+        rows = [(self.emit(k, depth + 1, 0, False), v, k) for k, v in pairs]
+        if self.sort_keys or isinstance(obj, frozenset):
+            rows.sort(key=_order)
+        if block and obj:
+            return self.entries(rows, depth, column)
+        fields = (k + ": " + self.emit(v, depth + 1, 0, False) for k, v, _ in rows)
+        return "{" + ", ".join(fields) + "}"
+
+    def entries(self, rows: list[tuple[str, Any, Any]], depth: int, column: int) -> str:
+        parts: list[str] = []
+        for key, value, _ in rows:
+            if parts:
+                parts.append(self.newline(column))
+            if len(key) > 1024 or key.startswith(("[", "{")):
+                self.charge(2)
+                key = "? " + key + self.newline(column)
+            if block_collection(value):
+                self.charge(1)
+                child = column + self.indent
+                separator = ":" + self.newline(child)
+            else:
+                self.charge(2)
+                child = column
+                separator = ": "
+            parts.append(key + separator + self.emit(value, depth + 1, child, True))
+        return "".join(parts)
+
+
+def dump(
+    value: object,
+    encoder: Callable[[Scalar], str],
+    limit: int,
+    style: Style,
+    indent: int,
+    sort_keys: bool,
+    *,
+    column: int = 0,
+) -> str:
+    writer = Writer(encoder, limit, indent, sort_keys, style)
+    return writer.emit(value, 0, column, style == "block") + "\n"
