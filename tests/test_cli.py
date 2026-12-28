@@ -1,6 +1,10 @@
 import json
+import os
 import runpy
+import stat
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -104,3 +108,163 @@ def test_json_errors_are_structured_and_never_partial(monkeypatch, capsysbinary,
     }
     code, out, err = invoke(monkeypatch, capsysbinary, "--json", "--quote", str(path))
     assert code == 2 and err and not out
+
+
+def test_multiple_inputs_continue_after_errors(monkeypatch, capsysbinary, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("bad").write_bytes(b"key: [")
+    Path("warn").write_bytes(b"key: yes\n")
+    Path("ok").write_bytes(b"a: true")
+    args = ["bad", "warn", "ok"]
+    code, out, err = invoke(monkeypatch, capsysbinary, *args)
+    assert code == 2 and out.startswith(b"warn:1:6: 'yes'") and err.startswith(b"bad: ")
+    code, out, err = invoke(monkeypatch, capsysbinary, "bad", "--json", "warn", "ok")
+    report = json.loads(out)
+    assert code == report["exit_code"] == 2 and not err
+    assert [r["file"] for r in report["files"]] == args
+    assert report["files"][0]["error"]["type"] == "YAMLError"
+    assert report["files"][1]["findings"][0]["value"] == "yes"
+    assert report["files"][2] == {"file": "ok", "findings": [], "error": None}
+    assert invoke(monkeypatch, capsysbinary, "warn", "ok")[0] == 1
+    assert invoke(monkeypatch, capsysbinary, "--validate", "warn", "ok") == (0, b"", b"")
+    code, out, err = invoke(monkeypatch, capsysbinary, "--validate", "--json", *args)
+    assert code == 2 and not err
+    assert [r["valid"] for r in json.loads(out)["files"]] == [False, True, True]
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+def test_preview_apply_and_no_write(monkeypatch, capsysbinary, tmp_path, codec):
+    monkeypatch.chdir(tmp_path)
+    text = "\ufeffon: push\r\ncountry: NO # 雪\nend: yes"
+    path = Path("file.yml")
+    data = text.encode(codec)
+    path.write_bytes(data)
+    mode = stat.S_IMODE(path.stat().st_mode)
+    code, out, err = invoke(monkeypatch, capsysbinary, "--quote", "--diff", path.name)
+    assert code == 1 and not err and path.read_bytes() == data
+    assert out.startswith(b"--- file.yml\n+++ file.yml\n@@ -1,3 +1,3 @@\n")
+    assert "-country: NO # 雪\n" in out.decode() and b'+"on": push\n' in out
+    assert out.count(b"\\ No newline at end of file") == 2
+    assert invoke(monkeypatch, capsysbinary, "--quote", "-i", path.name) == (0, b"", b"")
+    assert path.read_bytes() == '\ufeff"on": push\r\ncountry: "NO" # 雪\nend: "yes"'.encode(codec)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    old = path.stat().st_mtime_ns
+    monkeypatch.setattr(
+        os, "replace", lambda *args: pytest.fail("Tried to rewrite an unchanged file")
+    )
+    assert invoke(monkeypatch, capsysbinary, "--quote", "--in-place", path.name) == (0, b"", b"")
+    assert invoke(monkeypatch, capsysbinary, "--quote", "--diff", path.name) == (0, b"", b"")
+    assert old == path.stat().st_mtime_ns
+    assert list(Path.cwd().iterdir()) == [path.resolve()]
+
+
+def test_atomic_batch_is_per_file(monkeypatch, capsysbinary, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("invalid").write_bytes(b"x: *missing")
+    Path("good").write_bytes(b"x: on\r")
+    code, out, err = invoke(monkeypatch, capsysbinary, "--quote", "-i", "invalid", "good")
+    assert code == 2 and not out and err.startswith(b"invalid: ")
+    assert Path("good").read_bytes() == b'x: "on"\r'
+    assert Path("invalid").read_bytes() == b"x: *missing"
+
+
+@pytest.mark.parametrize("problem", ["replace", "concurrent", "link"])
+def test_write_failures_leave_no_tempfile(monkeypatch, capsysbinary, tmp_path, problem):
+    from justyaml import cli
+
+    path = tmp_path / "a.yml"
+    data = b"x: on"
+    path.write_bytes(data)
+
+    def broken_replace(source, dest):
+        assert source.parent == dest.parent == tmp_path
+        assert source.read_bytes() == b'x: "on"'
+        raise PermissionError("blocked")
+
+    def edit_during_save(fd):
+        path.write_bytes(b"other editor")
+
+    if problem == "replace":
+        monkeypatch.setattr(os, "replace", broken_replace)
+    elif problem == "concurrent":
+        monkeypatch.setattr(cli.os, "fsync", edit_during_save)
+    else:
+        monkeypatch.setattr(Path, "lstat", lambda self: SimpleNamespace(st_mode=stat.S_IFLNK))
+    code, out, err = invoke(monkeypatch, capsysbinary, "-i", "--quote", str(path))
+    assert code == 2 and err and not out
+    assert path.read_bytes() == (b"other editor" if problem == "concurrent" else data)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--quote", "-i"],
+        ["--quote", "-i", "some.yml", "-"],
+        ["--diff"],
+        ["-i", "some.yml"],
+        ["--quote", "--diff", "-i", "some.yml"],
+        ["--validate", "--events"],
+        ["--events", "--json"],
+        ["--quote", "a", "b"],
+        ["--to-json", "a", "b"],
+        ["-", "-"],
+    ],
+)
+def test_incompatible_combinations(monkeypatch, capsysbinary, options):
+    code, out, err = invoke(monkeypatch, capsysbinary, *options)
+    assert code == 2 and not out and err
+
+
+def test_events_require_syntax_while_validate_checks_semantics(monkeypatch, capsysbinary, tmp_path):
+    from justyaml import events
+
+    path = tmp_path / "syntax.yaml"
+    for raw in (b"x: *unknown", b"word: a\nword: b", b"x: !!bool maybe"):
+        path.write_bytes(raw)
+        code, out, err = invoke(monkeypatch, capsysbinary, "--events", str(path))
+        assert code == 0 and not err and out.decode().splitlines() == list(events(raw))
+        code, out, err = invoke(monkeypatch, capsysbinary, "--validate", "--json", str(path))
+        assert code == 2 and not err
+        result = json.loads(out)
+        assert not result["valid"] and result["error"]["column"] > 0
+    path.write_bytes(b"x: 1\n---\n[")
+    code, out, err = invoke(monkeypatch, capsysbinary, "--events", str(path))
+    assert code == 2 and not out and err
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("", []),
+        ("--- 1\n--- false", [1, False]),
+        ("{on: 1, 42: 2.0, true: NO, null: 雪}", {"on": 1, "42": 2.0, "true": "NO", "null": "雪"}),
+        ("a: &x [1, 2]\nb: *x", {"a": [1, 2], "b": [1, 2]}),
+    ],
+)
+def test_to_json(monkeypatch, capsysbinary, tmp_path, raw, expected):
+    path = tmp_path / "input.yaml"
+    path.write_bytes(raw.encode())
+    code, out, err = invoke(monkeypatch, capsysbinary, "--to-json", str(path))
+    assert code == 0 and not err and json.loads(out) == expected
+    assert out.endswith(b"\n")
+
+
+@pytest.mark.parametrize(
+    "bad", [".inf", ".nan", ".inf: x", "1: x\n'1': y", "[a, b]: 1", "a: *missing"]
+)
+def test_to_json_reports_lossy_conversions(monkeypatch, capsysbinary, tmp_path, bad):
+    path = tmp_path / "invalid.yaml"
+    path.write_bytes(bad.encode())
+    code, out, err = invoke(monkeypatch, capsysbinary, "--to-json", str(path))
+    assert code == 2 and not out and err
+
+
+def test_bounded_json_output(monkeypatch, capsysbinary, tmp_path):
+    from justyaml import cli
+
+    path = tmp_path / "expanded"
+    path.write_bytes(b"[&s abcdefghijklmnop, *s, *s, *s]")
+    monkeypatch.setattr(cli, "MAX_SIZE", 40)
+    code, out, err = invoke(monkeypatch, capsysbinary, "--to-json", str(path))
+    assert code == 2 and not out and b"size limit" in err

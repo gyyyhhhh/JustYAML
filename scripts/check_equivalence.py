@@ -20,7 +20,9 @@ SEED = 20261228
 
 def baseline(checkout):
     path = (checkout / "src/justyaml/__init__.py").resolve()
-    if not path.is_file() or path.samefile(justyaml.__file__):
+    # When used by the CLI checker the current module lives inside a wheel.
+    current = Path(justyaml.__file__)
+    if not path.is_file() or (current.is_file() and path.samefile(current)):
         raise SystemExit("Supply a separate JustYAML checkout containing src/justyaml")
     spec = importlib.util.spec_from_file_location("prior_justyaml", path)
     module = importlib.util.module_from_spec(spec)

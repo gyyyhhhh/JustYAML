@@ -83,6 +83,19 @@ assert metadata.version("justyaml") == "0.1.0"
         assert json.loads(run(*cli, "--json", data=quoted))["findings"] == []
         error = json.loads(run(*cli, "--json", data=b"x: 1\nx: 2", code=2))["error"]
         assert (error["type"], error["line"], error["column"]) == ("DuplicateKeyError", 2, 1)
+        validation = json.loads(run(*cli, "--validate", "--json", data=raw))
+        assert validation == {"file": "<stdin>", "valid": True, "error": None}
+        assert b"=VAL :NO" in run(*cli, "--events", data=raw)
+        assert json.loads(run(*cli, "--to-json", data=raw)) == {"on": "push", "country": "NO"}
+        assert not run(*cli, "--to-json", data=b".inf", code=2)
+        file = Path(folder) / "quote.yaml"
+        file.write_bytes(raw)
+        preview = run(*cli, "--quote", "--diff", file.name, code=1)
+        assert b'+"on": push' in preview and file.read_bytes() == raw
+        assert not run(*cli, "-i", "--quote", file.name)
+        assert file.read_bytes() == quoted
+        batch = json.loads(run(*cli, "--json", file.name, "-", data=raw, code=1))
+        assert batch["exit_code"] == 1 and len(batch["files"]) == 2
     free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
     print(
         f"Python {platform.python_version()} free_threaded={free_threaded} "

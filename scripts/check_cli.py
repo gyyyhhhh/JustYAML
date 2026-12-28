@@ -1,6 +1,8 @@
 """Run both CLI transformations in process against the built wheel and pinned inputs."""
 
+import argparse
 import hashlib
+import importlib
 import io
 import json
 import sys
@@ -10,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 (WHEEL,) = (ROOT / "dist").glob("justyaml-*.whl")
-sys.path[:0] = [str(WHEEL), str(ROOT / "oracle")]
+sys.path[:0] = [str(WHEEL), str(ROOT / "oracle"), str(ROOT / "scripts")]
 
 from fixtures import REPOS, verified
 
@@ -18,15 +20,18 @@ import justyaml
 from justyaml.__main__ import main as cli
 
 
-def command(data, mode):
+def command(data, *modes, run=cli):
     stdin = io.TextIOWrapper(io.BytesIO(data))
     stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="", write_through=True)
     err = io.StringIO()
-    with patch.multiple(sys, stdin=stdin, stdout=stdout, stderr=err, argv=["justyaml", mode]):
-        return cli(), stdout.buffer.getvalue(), err.getvalue()
+    with patch.multiple(sys, stdin=stdin, stdout=stdout, stderr=err, argv=["justyaml", *modes]):
+        return run(), stdout.buffer.getvalue(), err.getvalue()
 
 
-def check(data):
+def check(data, previous):
+    if previous:
+        for args in ((), ("--json",), ("--quote",)):
+            assert command(data, *args) == command(data, *args, run=previous), args
     status, out, err = command(data, "--json")
     assert not err
     report = json.loads(out)
@@ -56,6 +61,15 @@ def check(data):
 
 def main():
     assert Path(justyaml.__file__).is_relative_to(WHEEL)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkout", nargs="?", type=Path, help="trusted prior source checkout")
+    checkout = parser.parse_args().checkout
+    previous = None
+    if checkout:
+        # Import the helper only after JustYAML has been loaded from the wheel.
+        from check_equivalence import baseline
+
+        previous = importlib.import_module(baseline(checkout).__name__ + ".__main__").main
     valid = errors = findings = 0
     digest = hashlib.sha256()
     for dataset in REPOS:
@@ -63,7 +77,7 @@ def main():
             if dataset == "suite" and not name.endswith("/in.yaml"):
                 continue
             try:
-                accepted, count, payload = check(data)
+                accepted, count, payload = check(data, previous)
             except Exception as exc:
                 raise AssertionError((dataset, name)) from exc
             valid += accepted
@@ -75,6 +89,8 @@ def main():
         f"input_errors={errors} findings={findings} sha256={digest.hexdigest()}"
     )
     assert (valid, errors, findings) == (1497, 96, 179)
+    if previous:
+        print(f"legacy_modes=3 byte_comparisons={3 * (valid + errors)} mismatches=0")
 
 
 if __name__ == "__main__":

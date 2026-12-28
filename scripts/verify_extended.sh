@@ -23,7 +23,7 @@ record gate bash oracle/verify_all.sh
 record standalone python scripts/check_standalone.py
 record wasm python scripts/check_wasm.py
 record wheel python scripts/check_wheel.py
-record cli python -I -S scripts/check_cli.py
+record cli python -I -S scripts/check_cli.py "$@"
 record values python -I -S scripts/check_values.py
 if (( $# == 1 )); then
     record comparison python scripts/check_equivalence.py "$1"
