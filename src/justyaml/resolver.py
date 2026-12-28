@@ -44,7 +44,9 @@ def scalar(node: Node, text: str, *, preserve_floats: bool = True) -> Scalar:
     """Resolve a scalar without interpreting names outside the Core schema."""
     s = node.value
     tag = _core_tag(node) if node.tag else ""
-    if tag == "str" or (not tag and node.style != ":"):
+    if tag == "str" or (
+        not tag and (node.style != ":" or (s and s[0] not in "+-.0123456789~tTfFnN"))
+    ):
         return s
     if tag in ("", "null") and s in NULL:
         return None
@@ -179,8 +181,12 @@ class Resolver:
         return Resolved(target.value, target.weight, target.depth + 1, target.height)
 
     def _collection(self, node: Node) -> Resolved:
-        tag = node.tag.removeprefix(PREFIX)
-        if node.tag.startswith(PREFIX) and tag in CORE_TAGS and tag != node.kind:
+        if (
+            node.tag
+            and node.tag.startswith(PREFIX)
+            and (tag := node.tag.removeprefix(PREFIX)) in CORE_TAGS
+            and tag != node.kind
+        ):
             raise YAMLError("Collection has an incompatible tag", self.text, node.start)
         before_children = self.remaining
         if node.kind == "seq":
@@ -193,29 +199,49 @@ class Resolver:
             raise LimitError("Expanded collection nesting exceeded", self.text, node.start)
         return Resolved(value, 1 + before_children - self.remaining, depth, height)
 
+    def _leaf(self, node: Node) -> Scalar:
+        """An unanchored leaf costs one node and contributes no alias depth."""
+        self.charge(1, node)
+        return scalar(node, self.text, preserve_floats=self.preserve_floats)
+
     def _sequence(self, node: Node) -> tuple[Value, int, int]:
-        depth = height = 0
+        depth = 0
+        height = int(bool(node.children))
         seq: list[Value] = []
         for child in node.children:
-            item = self.resolve(child)
-            depth = max(depth, item.depth)
-            height = max(height, item.height + 1)
-            seq.append(item.value)
+            if child.kind == "scalar" and not child.anchor:
+                seq.append(self._leaf(child))
+            else:
+                item = self.resolve(child)
+                depth = max(depth, item.depth)
+                height = max(height, item.height + 1)
+                seq.append(item.value)
         return seq, depth, height
 
     def _mapping(self, node: Node) -> tuple[Value, int, int]:
-        depth = height = 0
+        depth = 0
+        height = int(bool(node.children))
         mapping: dict[Hashable, Value] = {}
         children = iter(node.children)
-        for key_node in children:
-            key = self.resolve(key_node)
-            name = hashable(key.value)
+        for key in children:
+            name: Hashable
+            if key.kind == "scalar" and not key.anchor:
+                name = self._leaf(key)
+            else:
+                resolved = self.resolve(key)
+                name = hashable(resolved.value)
+                depth = max(depth, resolved.depth)
+                height = max(height, resolved.height + 1)
             if self.strict and name in mapping:
-                raise DuplicateKeyError("Duplicate mapping key", self.text, key_node.start)
-            item = self.resolve(next(children))
-            mapping[name] = item.value
-            depth = max(depth, key.depth, item.depth)
-            height = max(height, key.height + 1, item.height + 1)
+                raise DuplicateKeyError("Duplicate mapping key", self.text, key.start)
+            child = next(children)
+            if child.kind == "scalar" and not child.anchor:
+                mapping[name] = self._leaf(child)
+            else:
+                item = self.resolve(child)
+                mapping[name] = item.value
+                depth = max(depth, item.depth)
+                height = max(height, item.height + 1)
         return mapping, depth, height
 
 

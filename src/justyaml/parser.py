@@ -11,6 +11,10 @@ from .flow import FlowParser
 from .model import Document, Node
 from .scanner import BREAK, PREFIX, SPACE, Properties
 
+# A restricted subset of single-line keys. Leave whitespace, properties,
+# multi-line tokens and longer candidates to the full grammar.
+SIMPLE_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,1023}(?=:(?:[ \t\n]|$))")
+
 Context = Literal["root", "marker", "item", "value", "explicit"]
 
 
@@ -83,64 +87,87 @@ class Parser(FlowParser):
             self.spaces()
         return props
 
+    def _merge(self, outer: Properties | None, props: Properties) -> Properties:
+        if outer is None:
+            return props
+        if (outer.anchor and props.anchor) or (outer.tag and props.tag):
+            self.error("Repeated property before content")
+        return Properties(outer.anchor or props.anchor, outer.tag or props.tag)
+
     def block(self, parent: int, context: Context, depth: int) -> Node:
-        """Parse the node after a document marker, entry dash, key or colon."""
+        """Parse a block node. Properties on prior lines bind to the entire node."""
         self.count(depth)
-        outer = Properties()
+        pos = self.i
+        if (
+            context == "value"
+            and pos + 1 < self.length
+            and self.text[pos] == " "
+            and self.text[pos + 1] not in " \t\n#&!-?"
+        ):
+            # Inline values cannot introduce compact block collections.
+            self.i += 1
+            return self._block_content(parent, depth, self.i)
+        outer = props = None
         insert = self.i
+        text = self.text
         while True:
             before = self.i
             self.trivia()
-            line_start = self.line_start()
-            fresh = context == "root" or line_start > before
-            indent = self.i - line_start
-            sequence = self.indicator("-")
+            start = self.i
+            fresh = context == "root" or self.line > before
+            indent = start - self.line
+            sequence = start < self.length and text[start] == "-" and self.indicator("-")
             indentless = sequence and indent == parent and context in ("value", "explicit")
             if self.boundary() or (fresh and indent <= parent and not indentless):
-                return self.decorate(Node("scalar", insert, insert, style=":"), outer)
+                empty = Node("scalar", insert, insert, style=":")
+                return self.decorate(empty, outer) if outer else empty
             if fresh and indent > parent and not self.indented(parent):
                 self.error("Tab in indentation")
-            start = self.i
+            if text[start] not in "&!":
+                break
             props = self.properties()
             if self.peek() not in "\0\n#":
                 break
-            if (outer.anchor and props.anchor) or (outer.tag and props.tag):
-                self.error("Repeated property before content")
-            insert = start + len(self.text[start : self.i].rstrip(SPACE))
-            outer = Properties(outer.anchor or props.anchor, outer.tag or props.tag)
+            insert = start + len(text[start : self.i].rstrip(SPACE))
+            outer = self._merge(outer, props)
+            props = None
 
-        compact = (fresh or context in ("item", "explicit")) and "\t" not in self.text[
-            line_start if fresh else before : start
+        compact = (fresh or context in ("item", "explicit")) and "\t" not in text[
+            self.line if fresh else before : start
         ]
         node = self._block_content(
-            parent, depth, indent, start, sequence, indentless, compact, props
+            parent, depth, start, props, sequence=sequence, indentless=indentless, compact=compact
         )
-        return self.decorate(node, outer)
+        return self.decorate(node, outer) if outer else node
 
     def _block_content(
         self,
         parent: int,
         depth: int,
-        indent: int,
         start: int,
-        sequence: bool,
-        indentless: bool,
-        compact: bool,
-        props: Properties,
+        props: Properties | None = None,
+        *,
+        sequence: bool = False,
+        indentless: bool = False,
+        compact: bool = False,
     ) -> Node:
-        """Disambiguate an atom from the first key of a block mapping."""
-        if self.peek() in "|>":
+        """Properties on the same line may belong to the first key of a map."""
+        indent = start - self.line
+        c = self.text[self.i]
+        if c in "|>":
             scalar = block_scalar(self, parent)
-            return self.decorate(scalar, props)
+            return self.decorate(scalar, props) if props else scalar
         key: Node | None = None
-        if not sequence and not self.indicator("?"):
-            key = self.decorate(self.atom(parent, depth, False), props)
+        if not sequence and not (c == "?" and self.indicator("?")):
+            key = self.atom(parent, depth, False)
+            if props:
+                key = self.decorate(key, props)
             self.spaces()
             if not self.indicator(":"):
                 self.finish_atom()
                 return key
             self.check_key(start)
-        if not compact or (props.any() and key is None):
+        if not compact or (props and key is None):
             self.error("Invalid block collection placement")
         return (
             self.sequence(indent, depth, indentless)
@@ -150,9 +177,12 @@ class Parser(FlowParser):
 
     def finish_atom(self) -> None:
         """A standalone block atom may be followed only by a separated comment."""
-        if self.peek() == "#" and self.text[self.i - 1] not in SPACE:
+        if self.i == self.length:
+            return
+        c = self.text[self.i]
+        if c == "#" and self.text[self.i - 1] not in SPACE:
             self.error("Invalid adjacent comment")
-        if self.peek() not in "#\n\0":
+        if c not in "#\n":
             self.error("Unexpected trailing content")
         self.trivia()
 
@@ -179,6 +209,10 @@ class Parser(FlowParser):
 
     def _implicit_key(self, indent: int, depth: int) -> Node:
         pos = self.i
+        simple = SIMPLE_KEY.match(self.text, pos)
+        if simple:
+            self.i = simple.end()
+            return Node("scalar", pos, self.i, simple[0], ":")
         if self.text[pos] in "&!":
             props = self.properties()
             key = self.decorate(self.atom(indent, depth + 1, False), props)
@@ -193,7 +227,7 @@ class Parser(FlowParser):
         starts = []
         while True:
             starts.append(self.i if children else start)
-            explicit = first is None and self.indicator("?")
+            explicit = first is None and self.text[self.i] == "?" and self.indicator("?")
             if explicit:
                 self.i += 1
                 key = self.block(indent, "explicit", depth + 1)
@@ -211,9 +245,13 @@ class Parser(FlowParser):
                 # A key-only entry has no colon. Keep the insertion point at the key.
                 value = self.omitted_value(key)
             children.extend((key, value))
-            if self.boundary() or self.column() != indent or self.indicator("-"):
+            if (
+                self.boundary()
+                or self.i - self.line != indent
+                or (self.text[self.i] == "-" and self.indicator("-"))
+            ):
                 break
-            if "\t" in self.text[self.line_start() : self.i]:
+            if "\t" in self.text[self.line : self.i]:
                 self.error("Tab in key indentation")
         return Node(
             "map", start, children[-1].end, children=tuple(children), entry_starts=tuple(starts)

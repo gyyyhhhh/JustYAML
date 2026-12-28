@@ -100,6 +100,23 @@ def cases():
         body = "".join(rng.choices(items, k=rng.randrange(1, 16)))
         yield "flow", start + body + rng.choice(("]", "}", "\n"))
 
+    yield from line_cases(rng)
+
+
+def line_cases(rng):
+    # Exercise lookahead that crosses a physical line and then rewinds.
+    starts = ("", "\ufeff", "--- ", "a: ", "- ", "a:\n  b: ", "a: &key ")
+    atoms = ("1", ".5", "雪", "!!str false", "a#b", "|-", ">+", "'a", "[x,")
+    tails = ("--- x", "...", "\ufeff---", "\ufeff...", "# c", "b: x", "k: *key", "  v", "b']", "a'")
+    for _ in range(10_000):
+        newline = rng.choice(("\r", "\n", "\r\n"))
+        lines = [rng.choice(starts) + rng.choice(atoms)]
+        for _ in range(rng.randrange(1, 5)):
+            lines.append(rng.choice(("", " ", "   ", "\t", " \t ")) + rng.choice(tails))
+        data = newline.join(lines)
+        codec = rng.choice(("utf-16-le", "utf-32-be", "utf-8", None))
+        yield "lines", data.encode(codec) if codec else data
+
 
 def observe(lib, data):
     # repr distinguishes True, 1, 1.0 and signed zero, and works across module names.

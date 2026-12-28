@@ -17,8 +17,6 @@ class FlowParser(Scanner):
         return Node("scalar", key.end, key.end, style=":")
 
     def decorate(self, node: Node, props: Properties) -> Node:
-        if not props.any():
-            return node
         if node.kind == "alias":
             self.error("Alias cannot have properties")
         if (node.anchor and props.anchor) or (node.tag and props.tag):
@@ -26,7 +24,7 @@ class FlowParser(Scanner):
         return replace(node, anchor=node.anchor or props.anchor, tag=node.tag or props.tag)
 
     def atom(self, parent: int, depth: int, flow: bool) -> Node:
-        c = self.peek()
+        c = self.text[self.i] if self.i < self.length else "\0"
         if c == "*":
             start = self.i
             name = self.name()
@@ -37,10 +35,12 @@ class FlowParser(Scanner):
             return self.collection(parent, depth)
         if c == ":" and self.indicator(":", flow):
             return self.empty()
+        if c in ",[]{}#&*!|>'\"%@\x60" or (c == "-" and self.indicator("-", flow)):
+            self.error("Illegal start of plain scalar")
         return self.plain(parent, flow)
 
     def gap(self, parent: int) -> None:
-        c = self.peek()
+        c = self.text[self.i] if self.i < self.length else "\0"
         if c == "#":
             self.error("Comment needs preceding separation")
         # Immediately after a token a document marker cannot start on this line.
@@ -61,7 +61,7 @@ class FlowParser(Scanner):
         insert = self.i
         if value:
             self.gap(parent)
-        if self.peek() not in "&!":
+        if self.text[self.i] not in "&!":
             return self._flow_content(parent, depth, insert)
         props = Properties()
         while self.peek() in "&!":
@@ -73,9 +73,9 @@ class FlowParser(Scanner):
         return self.decorate(self._flow_content(parent, depth, insert), props)
 
     def _flow_content(self, parent: int, depth: int, insert: int) -> Node:
-        if self.peek() in ",]}":
+        if self.text[self.i] in ",]}":
             return Node("scalar", insert, insert, style=":")
-        if self.indicator("?", True):
+        if self.text[self.i] == "?" and self.indicator("?", True):
             self.error("Unexpected key indicator")
         node = self.atom(parent, depth, True)
         self.gap(parent)
@@ -84,12 +84,12 @@ class FlowParser(Scanner):
     def flow_entry(self, parent: int, depth: int, seq: bool) -> tuple[Node, ...]:
         """A mapping stores alternating children. A sequence wraps each pair in a map."""
         start = self.i
-        explicit = self.indicator("?", True)
+        explicit = self.text[start] == "?" and self.indicator("?", True)
         if explicit:
             self.i += 1
             self.gap(parent)
         key = self.flow_item(parent, depth)
-        if self.peek() == ":":
+        if self.text[self.i] == ":":
             if (
                 seq
                 and not explicit
@@ -117,20 +117,21 @@ class FlowParser(Scanner):
 
     def collection(self, parent: int, depth: int) -> Node:
         begin = self.i
-        seq = self.peek() == "["
+        seq = self.text[begin] == "["
         closing = "]" if seq else "}"
         self.i += 1
         self.gap(parent)
         entries: list[Node] = []
         starts = []
-        while self.peek() != closing:
-            if self.peek() in ",]}":
+        text = self.text
+        while text[self.i] != closing:
+            if text[self.i] in ",]}":
                 self.error("Missing entry or mismatched closing delimiter")
             starts.append(self.i)
             entries.extend(self.flow_entry(parent, depth + 1, seq))
-            if self.peek() == closing:
+            if text[self.i] == closing:
                 break
-            if self.peek() != ",":
+            if text[self.i] != ",":
                 self.error("Expected comma between entries")
             self.i += 1
             self.gap(parent)

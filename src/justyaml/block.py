@@ -33,6 +33,13 @@ def join_lines(lines: list[str], folded: bool, final_break: bool, chomp: str) ->
     return "".join(result)
 
 
+def _after_line(scan: Scanner, end: int) -> None:
+    if end < scan.length:
+        scan.next_line(end)
+    else:
+        scan.i = end
+
+
 def _body(scan: Scanner, parent: int, indent: int | None) -> tuple[list[str], bool]:
     """Detect implicit indentation and consume only the lines owned by this scalar."""
     lines = []
@@ -55,7 +62,7 @@ def _body(scan: Scanner, parent: int, indent: int | None) -> tuple[list[str], bo
             lead = max(lead, spaces)
         lines.append(raw[indent:] if indent is not None else "")
         final_break = end < len(scan.text) or spaces == len(raw)
-        scan.i = min(end + 1, len(scan.text))
+        _after_line(scan, end)
     return lines, final_break
 
 
@@ -66,7 +73,7 @@ def block_scalar(scan: Scanner, parent: int) -> Node:
     if not match:
         scan.error("Invalid block scalar header")
     style, flags = match.groups("")
-    scan.i = min(end + 1, len(scan.text))
+    _after_line(scan, end)
     digit = flags.strip("+-")
     indent = max(0, parent) + int(digit) if digit else None
     lines, final_break = _body(scan, parent, indent)

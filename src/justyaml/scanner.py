@@ -21,7 +21,7 @@ BAD_PERCENT = re.compile(r"%(?![0-9a-fA-F]{2})")
 PLAIN_STOP = re.compile(r"\n|:(?=[ \t\n]|$)|(?<=[ \t])#")
 FLOW_STOP = re.compile(r"[\n\[\]{},]|:(?=[ \t\n\[\]{},]|$)|(?<=[ \t])#")
 QUOTED_STOP = {"'": re.compile(r"['\n]"), '"': re.compile(r'["\\\n]')}
-SEPARATION = re.compile(r"[ \t\n]+")
+PADDING = re.compile(r"[ \t]+")
 MAX_DEPTH = 100
 MAX_SIZE = 16 * 1024 * 1024
 
@@ -56,9 +56,6 @@ class Properties:
     anchor: str = ""
     tag: str = ""
 
-    def any(self) -> bool:
-        return bool(self.anchor or self.tag)
-
 
 class Scanner:
     def __init__(self, source: str) -> None:
@@ -67,6 +64,7 @@ class Scanner:
         if bad:
             raise YAMLError("Non-printable character", self.text, bad.start())
         self.i = int(self.text.startswith("\ufeff"))
+        self.line = self.i
         self.tags: dict[str, str] = {}
         self.length = len(self.text)
         self.remaining = 200_000
@@ -83,45 +81,67 @@ class Scanner:
         pos = self.i + delta
         return self.text[pos] if pos < self.length else "\0"
 
-    def line_start(self) -> int:
-        start = self.text.rfind("\n", 0, self.i) + 1
-        return start + int(self.text.startswith("\ufeff", start))
+    def next_line(self, end: int) -> None:
+        """Cross one physical LF, keeping a line-initial BOM out of columns."""
+        self.i = end + 1
+        self.line = self.i + self.text.startswith("\ufeff", self.i)
 
     def column(self) -> int:
-        return self.i - self.line_start()
+        return self.i - self.line
 
     def line_end(self) -> int:
         end = self.text.find("\n", self.i)
         return len(self.text) if end < 0 else end
 
     def marker(self, token: str) -> bool:
-        return self.text.startswith(token, self.i) and self.column() == 0 and self.peek(3) in BREAK
+        return self.i == self.line and self.text.startswith(token, self.i) and self.peek(3) in BREAK
 
     def boundary(self) -> bool:
-        return self.peek() == "\0" or self.marker("---") or self.marker("...")
+        pos = self.i
+        return pos == self.length or (
+            pos == self.line
+            and self.text[pos] in "-."
+            and self.text.startswith(("---", "..."), pos)
+            and self.peek(3) in BREAK
+        )
 
     def indicator(self, c: str, flow: bool = False) -> bool:
+        pos = self.i
+        text = self.text
         return (
-            self.i < self.length
-            and self.text[self.i] == c
-            and self.peek(1) in (BREAK + FLOW if flow else BREAK)
+            pos < self.length
+            and text[pos] == c
+            and (pos + 1 == self.length or text[pos + 1] in (BREAK + FLOW if flow else BREAK))
         )
 
     def spaces(self) -> None:
         text, pos = self.text, self.i
-        while pos < self.length and text[pos] in SPACE:
-            pos += 1
-        self.i = pos
+        if pos < self.length and text[pos] in SPACE:
+            gap = PADDING.match(text, pos)
+            assert gap is not None
+            self.i = gap.end()
 
     def trivia(self) -> None:
-        """Consume separation spaces, blank lines and comments."""
-        while self.i < self.length:
-            gap = SEPARATION.match(self.text, self.i)
-            if gap:
-                self.i = gap.end()
-            if self.i == self.length or self.text[self.i] != "#":
-                return
-            self.i = self.line_end()
+        """Skip trivia, keeping the start of the current physical line."""
+        text, pos, length = self.text, self.i, self.length
+        while pos < length:
+            c = text[pos]
+            if c == "\n":
+                pos += 1
+                self.line = pos + (pos < length and text[pos] == "\ufeff")
+            elif c in SPACE:
+                pos += 1
+                if pos < length and text[pos] in SPACE:
+                    gap = PADDING.match(text, pos)
+                    assert gap is not None
+                    pos = gap.end()
+            elif c == "#":
+                pos = text.find("\n", pos)
+                if pos < 0:
+                    pos = length
+            else:
+                break
+        self.i = pos
 
     def end_line(self) -> None:
         """Consume trailing content after a validated document-end marker."""
@@ -131,7 +151,8 @@ class Scanner:
         self.trivia()
 
     def indented(self, parent: int) -> bool:
-        return self.text.startswith(" " * (parent + 1), self.line_start())
+        width = parent + 1
+        return self.text.count(" ", self.line, self.line + width) == width
 
     def name(self) -> str:
         self.i += 1
@@ -201,7 +222,7 @@ class Scanner:
     def fold(self, parent: int, escaped: bool = False) -> str:
         n = 0
         while self.peek() == "\n":
-            self.i += 1
+            self.next_line(self.i)
             self.spaces()
             n += 1
         if self.boundary() or not self.indented(parent):
@@ -212,7 +233,20 @@ class Scanner:
 
     def quoted(self, parent: int) -> Node:
         start = self.i
-        quote = self.peek()
+        quote = self.text[start]
+        end = self.text.find(quote, start + 1)
+        # A closed, single-line string without escapes needs no Python loop.
+        if (
+            end >= 0
+            and self.text.find("\n", start, end) < 0
+            and (quote != '"' or self.text.find("\\", start, end) < 0)
+            and (quote != "'" or not self.text.startswith("'", end + 1))
+        ):
+            self.i = end + 1
+            return Node("scalar", start, self.i, self.text[start + 1 : end], quote)
+        return self._quoted_parts(parent, start, quote)
+
+    def _quoted_parts(self, parent: int, start: int, quote: str) -> Node:
         stop = QUOTED_STOP[quote]
         self.i += 1
         parts = []
@@ -241,44 +275,54 @@ class Scanner:
         return Node("scalar", start, self.i, "".join(parts), quote)
 
     def _plain_breaks(self, parent: int, flow: bool) -> int:
-        """Look ahead for a folded continuation, returning zero at a boundary."""
+        """Look ahead without advancing the line cursor past a sibling."""
+        text, pos, length = self.text, self.i, self.length
         count = 0
-        while self.peek() == "\n":
-            self.i += 1
-            self.spaces()
+        while True:
             count += 1
+            start = pos + 1
+            gap = PADDING.match(text, start)
+            pos = gap.end() if gap else start
+            if pos == length:
+                return 0
+            if text[pos] != "\n":
+                break
+        line = start + (text[start] == "\ufeff")
+        if text.count(" ", line, line + parent + 1) != parent + 1:
+            return 0
+        self.i, self.line = pos, line
         if (
             self.boundary()
-            or not self.indented(parent)
-            or self.peek() == "#"
-            or (flow and self.peek() in FLOW)
-            or self.indicator(":", flow)
+            or text[pos] == "#"
+            or (flow and text[pos] in FLOW)
+            or (text[pos] == ":" and self.indicator(":", flow))
         ):
             return 0
         return count
 
     def plain(self, parent: int, flow: bool) -> Node:
         start = self.i
-        lead = self.peek()
-        if lead in ",[]{}#&*!|>'\"%@\x60" or (lead == "-" and self.indicator("-", flow)):
-            self.error("Illegal start of plain scalar")
+        text = self.text
         parts: list[str] = []
         pattern = FLOW_STOP if flow else PLAIN_STOP
         while True:
             line = self.i
-            stop = pattern.search(self.text, line)
-            self.i = stop.start() if stop else self.length
-            content = self.text[line : self.i].rstrip(SPACE)
-            if not content:
+            stop = pattern.search(text, line)
+            end = self.i = stop.start() if stop else self.length
+            if end > line and text[end - 1] in SPACE:
+                end = line + len(text[line:end].rstrip(SPACE))
+            if line == end:
                 self.error("Expected scalar")
-            end = line + len(content)
             if not stop or stop[0] != "\n":
                 break
+            prior = self.line
             count = self._plain_breaks(parent, flow)
             if not count:
+                self.line = prior
                 break
-            parts.extend((content, " " if count == 1 else "\n" * (count - 1)))
+            parts.extend((text[line:end], " " if count == 1 else "\n" * (count - 1)))
         self.i = end
+        content = text[line:end]
         if parts:
             parts.append(content)
             content = "".join(parts)
