@@ -4,6 +4,12 @@ import sys
 import pytest
 
 
+def test_importing_entry_point_does_not_run_the_command(monkeypatch, capsysbinary):
+    monkeypatch.setattr(sys, "argv", ["module-inspector", "--help"])
+    runpy.run_module("justyaml")
+    assert capsysbinary.readouterr() == (b"", b"")
+
+
 def invoke(monkeypatch, capsysbinary, *args):
     monkeypatch.setattr(sys, "argv", ["justyaml", *args])
     with pytest.raises(SystemExit) as result:
