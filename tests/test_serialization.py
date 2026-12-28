@@ -91,3 +91,10 @@ def test_exact_utf8_output_budget_in_block_style(monkeypatch, value):
     monkeypatch.setattr(emitter, "MAX_SIZE", size - 1)
     with pytest.raises(LimitError, match="size"):
         dump(value, style="block")
+
+
+def test_nested_frozen_mapping_uses_block_indentation():
+    mapping = frozenset({("x", 1), ("z", 2)})
+    text = dump({"parent": mapping}, style="block")
+    assert text == "parent:\n  x: 1\n  z: 2\n"
+    assert load(text) == {"parent": dict(mapping)}

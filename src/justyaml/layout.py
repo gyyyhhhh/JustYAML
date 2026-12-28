@@ -40,7 +40,9 @@ def placement(text: str, node: Node, parent: Node | None) -> tuple[int, bool]:
         and not node.tag
         and prefix.endswith("-")
     ):
-        return node.start - left, False
+        # A zero-width item sits at the dash. Its inserted space shifts the
+        # first token one column to the right, as on every continuation line.
+        return node.start - left + int(node.start == node.end), False
     return (column(text, parent) + 2 if parent else 0), True
 
 

@@ -69,7 +69,7 @@ def check_style(style: Style) -> None:
 
 
 def block_collection(value: object) -> bool:
-    return isinstance(value, (dict, list, tuple)) and bool(value)
+    return isinstance(value, (dict, list, tuple, frozenset)) and bool(value)
 
 
 def _order(row: tuple[str, Any, Any]) -> tuple[str, Any]:

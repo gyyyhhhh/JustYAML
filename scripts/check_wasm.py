@@ -42,7 +42,7 @@ def payload():
     }
     guide = (ROOT / "docs/TRADE_OFFS.md").read_text(encoding="utf-8")
     examples = re.findall(r"^```python\n(.*?)^```$", guide, re.DOTALL | re.MULTILINE)
-    assert len(examples) == 6
+    assert len(examples) == 9
     return json.dumps([cases, [encoded(raw) for raw in sorted(documents)], examples])
 
 

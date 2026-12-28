@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import io
 import json
 import math
 import os
@@ -44,8 +45,10 @@ def _atomic(path: Path, before: bytes, after: bytes) -> None:
 
 
 def _diff(before: str, after: str, name: str) -> bytes:
-    left = before.removeprefix("\ufeff").splitlines(keepends=True)
-    right = after.removeprefix("\ufeff").splitlines(keepends=True)
+    # The parser normalized CR and CRLF already. Unicode line separators
+    # inside scalar text are data, not extra lines in a unified diff.
+    left = io.StringIO(before.removeprefix("\ufeff")).readlines()
+    right = io.StringIO(after.removeprefix("\ufeff")).readlines()
     lines = difflib.unified_diff(left, right, fromfile=name, tofile=name)
     parts = []
     for line in lines:

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from .model import Node
 from .scanner import BREAK, FLOW, Properties, Scanner
+
+# These tokens end immediately before a flow separator. All other spellings
+# go through the general scalar scanner and separation checks.
+SIMPLE_ITEM = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,127}(?=[,\]}]|:[ \t\n,\[\]{}])")
 
 
 class FlowParser(Scanner):
@@ -61,6 +66,9 @@ class FlowParser(Scanner):
         insert = self.i
         if value:
             self.gap(parent)
+        if self.text[self.i] not in "'\"[{" and (simple := SIMPLE_ITEM.match(self.text, self.i)):
+            self.i = simple.end()
+            return Node("scalar", simple.start(), self.i, simple[0], ":")
         if self.text[self.i] not in "&!":
             return self._flow_content(parent, depth, insert)
         props = Properties()

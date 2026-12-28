@@ -38,7 +38,7 @@ def main():
     wheel = verify_sources()
     docs = (ROOT / "docs/TRADE_OFFS.md").read_text(encoding="utf-8")
     examples = re.findall(r"^```python\n(.*?)^```$", docs, re.DOTALL | re.MULTILINE)
-    assert len(examples) >= 6
+    assert len(examples) >= 9
     with tempfile.TemporaryDirectory() as folder:
         subprocess.run([sys.executable, "-I", "-m", "venv", folder], check=True)
         exe = Path(folder) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")

@@ -81,9 +81,11 @@ def check_suite():
                     restored = (tree.text[:a] + "{" + tree.text[a:b] + "}" + tree.text[b:]).encode()
                     promoted += 1
                 check_target(tree, expected, index, path, key, restored=restored)
+                check_target(tree, expected, index, path, key, restored=restored, style="block")
                 targets += 1
     print(
-        f"suite_loadable={streams} collection_edits={targets} promoted_pairs={promoted}", flush=True
+        f"suite_loadable={streams} collection_edits={targets} block_edits={targets} promoted_pairs={promoted}",
+        flush=True,
     )
     assert (streams, targets, promoted) == (306, 419, 14)
 

@@ -148,3 +148,30 @@ def test_preserve_a_sequence_item_anchor_ending_in_a_dash():
     assert tree.render() == "- &slot- # keep\n  x: 1\n- *slot-\n"
     first, second = yaml.load(tree)
     assert first is second
+
+
+@pytest.mark.parametrize(
+    "source,path,expected",
+    [
+        ("-", (0,), "- x: 1\n  z: 2"),
+        ("- # empty\n- two", (0,), "- x: 1\n  z: 2 # empty\n- two"),
+        ("-\tbar\n- two", (0,), "- x: 1\n  z: 2\n- two"),
+        ("? a\n: -\tb\n  - c", ("a", 0), "? a\n: - x: 1\n    z: 2\n  - c"),
+        ("\ufeff\t[]\n", (), "\ufeff x: 1\n z: 2\n"),
+        ("foo:\r\n \tbar\r\n", ("foo",), "foo:\r\n  x: 1\r\n  z: 2\r\n"),
+    ],
+)
+def test_block_replacement_requires_spaces_for_indentation(source, path, expected):
+    tree = yaml.parse(source.encode("utf-8"))
+    tree.replace(path, {"x": 1, "z": 2}, style="block")
+    assert tree.render() == expected.encode("utf-8")
+    assert tree.get(path) == {"x": 1, "z": 2}
+
+
+@pytest.mark.parametrize("header", ["?", "? &key", "? &key # keep"])
+def test_rename_empty_explicit_key(header):
+    tree = yaml.parse(header + "\n: [value]\n")
+    tree.rename((None,), "new")
+    prefix, separator, comment = header.partition(" #")
+    assert tree.render() == prefix + " new" + separator + comment + "\n: [value]\n"
+    assert tree.get(("new",)) == ["value"]

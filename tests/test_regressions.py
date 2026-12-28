@@ -66,3 +66,48 @@ def test_project_compound_keys_within_limits():
     for key in [nested, tuple(range(12000)), ("x" * 250000,)]:
         with pytest.raises(ValueError, match="too large"):
             browser["as_json"]({key: 0})
+
+
+@pytest.mark.parametrize("length", [1, 128, 129])
+@pytest.mark.parametrize("newline", ["\r\n", "\n", "\r"])
+def test_short_plain_tokens_match_folding_and_event_boundaries(length, newline):
+    value = "x" * length
+    text = newline.join(
+        [
+            "jobs:",
+            "  one: " + value,
+            "  two: [" + value + ", {plain: false}]",
+            "  three: " + value,
+            "    continuation",
+            "# comment",
+            "four: " + value + "#suffix",
+            "---",
+            "next: done",
+        ]
+    )
+    stream = justyaml.parse(text)
+    assert stream.render() == text
+    assert justyaml.load_all(stream) == [
+        {
+            "jobs": {
+                "one": value,
+                "two": [value, {"plain": False}],
+                "three": value + " continuation",
+            },
+            "four": value + "#suffix",
+        },
+        {"next": "done"},
+    ]
+    for path in [("jobs", "one"), ("jobs", "two", 0)]:
+        node = stream.node(path)
+        assert stream.text[node.start : node.end] == value
+    assert list(justyaml.events(stream)).count("=VAL :" + value) == 2
+
+
+@pytest.mark.parametrize("gap", ["", "  ", "    ", "\t"])
+def test_independent_comment_after_fast_scalar_is_trivia(gap):
+    source = "cfg:\r\n  serial: item_1\r\n" + gap + "# note\r\n  value: true\rend: 1"
+    tree = justyaml.parse(source, validate=True)
+    assert tree.get(("cfg",)) == {"serial": "item_1", "value": True}
+    tree.set(("cfg", "value"), False)
+    assert tree.render() == source.replace("true", "false")

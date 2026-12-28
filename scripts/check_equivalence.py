@@ -24,7 +24,8 @@ def baseline(checkout):
     current = Path(justyaml.__file__)
     if not path.is_file() or (current.is_file() and path.samefile(current)):
         raise SystemExit("Supply a separate JustYAML checkout containing src/justyaml")
-    spec = importlib.util.spec_from_file_location("prior_justyaml", path)
+    # Allow separate comparisons in one process without reusing submodules.
+    spec = importlib.util.spec_from_file_location(f"prior_justyaml_{len(sys.modules)}", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -103,6 +104,7 @@ def cases():
         yield "flow", start + body + rng.choice(("]", "}", "\n"))
 
     yield from line_cases(rng)
+    yield from sibling_cases(rng)
 
 
 def line_cases(rng):
@@ -118,6 +120,21 @@ def line_cases(rng):
         data = newline.join(lines)
         codec = rng.choice(("utf-16-le", "utf-32-be", "utf-8", None))
         yield "lines", data.encode(codec) if codec else data
+
+
+def sibling_cases(rng):
+    # Straddle fast token boundaries and make the next line a sibling, a
+    # comment, a folded continuation or the start of another document.
+    atoms = ("on", "worker-1", "123", "v0.1/x", "prefix#suffix", "a" * 128, "b" * 129)
+    tails = ("x: v", "- next", "# note", "v", "---", "...", "\ufeff---", "\n", "", "[]")
+    gaps = ("", " ", "  ", "   ", "\t", " \t", "\t  ")
+    for _ in range(10_000):
+        word = rng.choice(atoms)
+        sep = rng.choice((",", ", ", ",\n  ", ": ", ":\t", ":[", ":", "#", " #", "\n"))
+        token = rng.choice((word, "[" + word + sep + "two]", "{" + word + sep + "two}"))
+        left = rng.choice(("x: ", "x:\n  k: ", "- x: ", "  xx: ", "---\nvalue: "))
+        lines = [left + token, rng.choice(gaps) + rng.choice(tails), "last: 0"]
+        yield "siblings", rng.choice(("\n", "\r", "\r\n")).join(lines)
 
 
 def observe(lib, data):
@@ -149,6 +166,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, help="prior checkout to import and run")
     previous = baseline(parser.parse_args().checkout)
+    assert set(previous.__all__) <= set(justyaml.__all__)
+    previous_names = {name for name in vars(previous.emitter) if not name.startswith("_")}
+    assert previous_names <= vars(justyaml.emitter).keys(), (
+        previous_names - vars(justyaml.emitter).keys()
+    )
+    print(f"exports={len(previous.__all__)} emitter_symbols={len(previous_names)} missing=0")
     counts = Counter()
     digest = hashlib.sha256()
     for index, (group, data) in enumerate(cases()):

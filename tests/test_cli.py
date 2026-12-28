@@ -268,3 +268,13 @@ def test_bounded_json_output(monkeypatch, capsysbinary, tmp_path):
     monkeypatch.setattr(cli, "MAX_SIZE", 40)
     code, out, err = invoke(monkeypatch, capsysbinary, "--to-json", str(path))
     assert code == 2 and not out and b"size limit" in err
+
+
+def test_diff_counts_only_physical_lines(monkeypatch, capsysbinary, tmp_path):
+    path = tmp_path / "stream.yml"
+    path.write_bytes('key: "a\u2028b\u0085c"\r\nflag: YES\r\n'.encode())
+    code, out, err = invoke(monkeypatch, capsysbinary, "--quote", "--diff", str(path))
+    assert code == 1 and not err
+    assert out.endswith(
+        '@@ -1,2 +1,2 @@\n key: "a\u2028b\u0085c"\n-flag: YES\n+flag: "YES"\n'.encode()
+    )

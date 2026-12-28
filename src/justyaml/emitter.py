@@ -1,20 +1,64 @@
-"""Emit flow-style YAML or splice edits into an existing stream."""
+"""Emit YAML or splice validated edits into an existing stream."""
 
 from __future__ import annotations
 
+import json
+import math
+import re
 from collections.abc import Hashable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, replace
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 from . import layout, query, serialize
-from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError
+from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError, location
 from .parser import Parser
-from .resolver import Resolver, Scalar, Value, legacy_scalars, scalar
-from .scanner import MAX_SIZE, decode, encoding
-from .serialize import Style
-from .source import Source, inline_trivia
+from .resolver import LEGACY, Resolver, Scalar, Value, legacy_scalars, scalar
+from .scanner import MAX_DEPTH, MAX_SIZE, decode, encoding
+from .serialize import PLAIN, Style
+from .source import BREAKS, Source, inline_trivia
+
+# Preserve the original module namespace, including wildcard imports.
+__all__ = [
+    "BREAKS",
+    "LEGACY",
+    "MAX_DEPTH",
+    "MAX_SIZE",
+    "PLAIN",
+    "Any",
+    "Document",
+    "DuplicateKeyError",
+    "Hashable",
+    "Iterable",
+    "Iterator",
+    "LimitError",
+    "Node",
+    "Parser",
+    "Resolver",
+    "Scalar",
+    "Sequence",
+    "Stream",
+    "Value",
+    "YAMLError",
+    "annotations",
+    "cast",
+    "contextmanager",
+    "copy",
+    "dataclass",
+    "decode",
+    "dump",
+    "encode",
+    "encoding",
+    "json",
+    "layout",
+    "legacy_scalars",
+    "location",
+    "math",
+    "parse",
+    "re",
+    "scalar",
+]
 
 _Default = TypeVar("_Default")
 
@@ -272,7 +316,13 @@ class Stream:
         extra = "  " if node.indentless and not isinstance(value, list) else ""
         token = extra + _token(value, column + len(extra), "block").replace("\n", newline)
         if not inline:
-            return self._source.span(node, None, start, end, token)
+            start, end, token = self._source.span(node, None, start, end, token)
+            # A tab can separate a scalar or flow collection from the dash,
+            # but only spaces may indent a new block in the same position.
+            left = start
+            while left and self._source.raw[left - 1] in " \t":
+                left -= 1
+            return left, end, " " * (start - left) + token
         # Keep an inline comment on the owning key or marker, above the new body.
         start, end, header, tail = inline_trivia(self._source.raw, node, start, end)
         return start, end, header + newline + " " * column + token + tail
@@ -296,8 +346,9 @@ class Stream:
         start, end = self._source.offsets((node.start, node.end))
         token = encode(new_key, node.style)
         self._check_snapshot(original)
-        if start == end:
+        if start == end and self._source.raw.startswith(":", start):
             # An implicit null key begins immediately before its colon.
+            # An explicit empty key needs separation from its '?' or anchor.
             candidate = self._patched((start, end, token))
         else:
             candidate = self._patched(self._source.span(node, None, start, end, token))

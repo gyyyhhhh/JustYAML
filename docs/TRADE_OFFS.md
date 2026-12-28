@@ -37,6 +37,51 @@ error. An input failure returns an empty list plus an error containing
 JSON and text audits have the same exit codes. `--json` and `--quote` are
 mutually exclusive.
 
+### Validate, preview and convert
+
+```sh
+python -m justyaml --validate --json workflow.yml compose.yaml
+python -m justyaml --quote --diff workflow.yml compose.yaml
+python -m justyaml --quote --in-place workflow.yml compose.yaml
+python -m justyaml --events workflow.yml
+python -m justyaml --to-json compose.yaml
+```
+
+The default audit, validation, diff and in-place quoting accept multiple
+paths. With no path the command reads standard input. A single `-` can stand
+for stdin in a batch. In-place quoting requires file paths for every input.
+Events, JSON conversion and quoted YAML on stdout each take one input.
+
+| Command | Output | Exit status |
+| --- | --- | --- |
+| Audit, optionally `--json` | Ambiguous words and locations | 1 with findings, 0 when clean |
+| `--validate`, optionally `--json` | Silent success or a report with `file`, `valid` and `error` | 0 for a valid stream |
+| `--quote --diff` | UTF-8 unified diff of LF-normalized text, with the initial BOM removed | 1 if a change is pending, otherwise 0 |
+| `--quote -i` or `--quote --in-place` | Writes changed files only | 0 on success |
+| `--events` | Syntax events, even for streams with duplicate keys or unresolved aliases | 0 if the syntax parses |
+| `--to-json` | One UTF-8 JSON value, or an array for zero or multiple documents | 0 on success |
+
+Errors return 2. A batch processes paths in order and returns the highest
+status. With more than one input, `--json` wraps the per-file reports in
+`{"files": [...], "exit_code": ...}`. A single input retains the original
+object shape. Validation applies the default Core loader checks, including
+aliases, duplicate keys and expansion limits. It cannot validate the schema
+of an application such as Kubernetes.
+
+Use the diff to review a change before writing it. In-place quoting writes
+a temporary file in the same directory, flushes and syncs its bytes, checks
+the original bytes again, copies the mode bits and calls `os.replace`.
+Changed targets must be regular files. Each replacement is atomic for that
+path. Earlier successes stand if a later input fails. There is no backup or
+exclusive lock, so arrange single-writer access. Replacing a directory entry
+can break hard-link sharing and change ownership or other file metadata.
+
+`--to-json` keeps floats, converts non-string scalar keys to their JSON
+spelling and rejects non-finite numbers, compound keys, and collisions such
+as `1` and `"1"` in the same mapping. The command buffers the complete result
+and permits up to 16 MiB of UTF-8 including the final LF. A downstream
+consumer may still round long integers.
+
 ```python
 import justyaml as yaml
 
@@ -90,7 +135,38 @@ edit leaves the stream unchanged. Old node references remain snapshots.
 - A changed block scalar becomes a quoted string when the replacement is text.
   Its header comment and the surrounding line endings survive. Untouched
   nodes are never reserialized.
-- `dump` writes new flow-style YAML for scalars, sequences and dictionaries.
+- A sequence index must be an integer. Booleans raise `TypeError` even
+  though Python treats them as integers in many other contexts.
+
+### Inspect a path without loading every value
+
+```python
+import justyaml as yaml
+
+tree = yaml.parse("base: &b [80, 443]\nports: *b\noptional:\n---\nid: 7\n")
+assert tree.node(("ports",)).kind == "alias"
+assert tree.get(("ports",)) == [80, 443]
+assert tree.get(("base", -1)) == 443
+assert tree.exists(("optional",)) and tree.get(("optional",), "fallback") is None
+assert tree.get(("absent",), "fallback") == "fallback"
+assert tree.get(("id",), document=1) == 7
+assert not tree.exists(("ports", 0))
+```
+
+`node` returns a frozen syntax node. `exists` tests for a direct path and
+distinguishes a missing entry from an explicit or omitted null. `get` returns
+a fresh resolved value. Omitting the fallback propagates `KeyError` or
+`IndexError` for a missing path or document. Giving a fallback only handles
+these lookup errors. Invalid tags or unresolved aliases in the selected
+value still raise errors.
+
+Each visited mapping gets a scalar key index for that snapshot. A selected
+alias resolves the preceding anchor with that name in its own document.
+Paths stop at aliases, so use the definition's path to address a descendant.
+The resolver follows only the selected subtree and its dependencies. These
+reads do not certify unrelated values. Use `validate=True` to check the
+entire stream. For duplicate keys in unvalidated syntax the direct index
+selects the first occurrence.
 
 ### Make several changes together
 
@@ -131,8 +207,10 @@ append. A duplicate key raises `DuplicateKeyError`. Removal accepts negative
 indices. Removing the last entry leaves `[]` or `{}`. Both methods accept
 `document=` and require a nonempty path.
 
-Each operation changes separators and indentation locally. A new nested
-collection uses flow style. A bare pair in a sequence such as `[a: 1]` needs
+Each operation changes separators and indentation locally. New collections
+use flow style by default. Pass `style="block"` for an indented subtree in a
+block collection. Within flow syntax new collections stay in flow style.
+A bare pair in a sequence such as `[a: 1]` needs
 braces when a second key is added. Removing that key leaves `[{a: 1}]`.
 Removing a block entry also removes comments
 inside its span. Standalone comments outside the span stay where they are.
@@ -145,6 +223,34 @@ If the last value is a block scalar without a final line break, adding a
 mapping key can place it **before** the last entry. Appending to a sequence
 raises `YAMLError` if adding a line break would change that scalar. The
 original bytes remain intact. Inserting at another position is still possible.
+
+### Rename a key or replace a subtree
+
+```python
+import justyaml as yaml
+
+raw = b"server:\r\n  bind: 'localhost'  # endpoint\r\n  mode: off  # keep\r\nend: true\n"
+tree = yaml.parse(raw, validate=True)
+with tree.transaction() as draft:
+    draft.rename(("server", "bind"), "host")
+    draft.replace(("server", "mode"), {"ports": [80, 443]}, style="block")
+    draft.add(("server", "labels"), ["NO", "edge"], style="block")
+assert tree.render() == (
+    b"server:\r\n  host: 'localhost'  # endpoint\r\n  mode:  # keep\r\n"
+    b"    ports:\r\n      - 80\r\n      - 443\r\n"
+    b'  labels:\r\n    - "NO"\r\n    - edge\r\nend: true\n'
+)
+assert tree.get(("server", "mode", "ports", 1)) == 443
+```
+
+`rename` changes one scalar mapping key in place. Its position and value
+subtree survive. A duplicate target raises `DuplicateKeyError`. `replace`
+accepts a direct scalar, alias or collection, including the root at `()`.
+Replacing an alias detaches that occurrence. Replacing its definition keeps
+the anchor and updates its references. Both methods protect referenced
+anchors that would disappear. An incompatible explicit tag can prevent a
+change. Comments inside a replaced subtree belong to that subtree. Outside
+text, including independent comments, retains its original bytes.
 
 ### Commit several operations together
 
@@ -220,6 +326,28 @@ dictionary equality can make keys such as `true` and `1` collide. Duplicate
 keys raise `DuplicateKeyError` unless `strict_duplicate_keys=False` selects
 last-value-wins behavior.
 
+## Serialize a new document
+
+```python
+import justyaml as yaml
+
+value = {"job": {"steps": ["test", "on"], "env": {}}, "name": "42"}
+assert yaml.dump(value) == '{job: {steps: [test, "on"], env: {}}, name: "42"}\n'
+text = yaml.dump(value, style="block", indent=2, sort_keys=True)
+assert text == 'job:\n  env: {}\n  steps:\n    - test\n    - "on"\nname: "42"\n'
+assert yaml.load(text) == value
+```
+
+`dump` returns text with a final LF. Flow style is the default. Block style
+uses a positive integer `indent` for values nested below mapping keys.
+Compact sequences have a dash and a space before each item. Empty
+collections use `[]` and `{}`. Multiline strings use double-quoted escapes.
+Legacy boolean words and numeric-looking strings are quoted. Tuple and
+frozen mapping keys can be emitted as explicit keys. The default preserves
+mapping order. `sort_keys=True` sorts recursively, grouping mixed keys by
+Python type name. New serialization expands repeated references and does
+not carry source anchors or comments.
+
 ## Resource limits
 
 The scanner accepts up to 16 MiB of bytes or 16,777,216 string characters,
@@ -231,10 +359,12 @@ appear. Recursive references are rejected. Catch `LimitError` for resource
 limits or `YAMLError` for all library input errors. The depth limit of 100 also
 applies to the expanded collection graph, including compound mapping keys.
 
-`dump` allows up to 100,000 nodes and 16,777,216 output characters including
-punctuation, escaped text and the final LF. Repeated references are charged
-for each occurrence. A batch of replacements that would exceed the input
-size limit fails without changing the stream.
+`dump` allows up to 100,000 nodes. Flow output keeps the existing limit of
+16,777,216 characters. Block output counts up to 16 MiB in UTF-8. Both
+include punctuation, escaped text, indentation and the final LF. Repeated
+references are charged for each occurrence and cycles fail the depth check.
+A batch of replacements that would exceed the input size limit fails without
+changing the stream.
 
 The parser holds source text and document trees in memory. For large batch
 jobs, measure a compiled loader against representative inputs and check the
@@ -263,15 +393,26 @@ Click a word under the input to select its source text. Use the arrows,
 `F8` or `Shift+F8` to move between findings. **Go to error** locates the
 JustYAML error in the source. Rerun after a manual edit to refresh locations.
 
-**Open file** reads a local file of up to 256 KiB. The input field displays
+Choose **Open file** or drop a single `.yaml` or `.yml` file into the editor.
+Files can be up to 256 KiB. The input field displays
 LF line endings. Until you type or paste, downloads preserve the underlying
 encoding, BOM and mixed line endings, including after applying or undoing
 quotes. Manual edits and examples download as UTF-8 with LF line endings.
 
 The input field accepts 65,536 UTF-16 code units. The worker has a four-second
 comparison timeout and a separate startup timeout. The table shows up to 100
-differences. Large outputs switch to plain text. Download the input before
-reloading to keep your edits.
+differences. Choose a path for a detailed view. The **Markdown** and **JSON**
+buttons copy the displayed rows with the total count and the value types.
+Each side includes up to 4,096 characters of JSON spelling. A flag identifies
+shortened values. If the browser denies clipboard access the report opens
+with its text selected for manual copying.
+
+Run again with `Ctrl+Enter` or `Cmd+Enter` after an edit. The download icons
+save the current JustYAML JSON projection and event stream as UTF-8. The
+browser can display a compound key as JSON text and a non-finite float as
+a string. For strict conversion use `--to-json`. Syntax coloring is a visual
+aid. The Python parser in the worker handles validation. Download the input
+before reloading to keep your edits.
 
 ## Verify actual changes
 
@@ -280,7 +421,7 @@ Chromium installed, run `bash scripts/verify_extended.sh`. It runs the frozen
 gate first, then the offline browser, installed wheel, CLI, edit checks and
 benchmarks. Each invocation keeps its logs in a separate folder under
 `output`. An optional argument names a trusted previous checkout for the
-differential test.
+differential test and byte comparisons of the three original CLI modes.
 
 `python -I -S scripts/check_cli.py` imports the built wheel directly with
 site packages disabled. It checks JSON reports, exit status, the absence
@@ -306,6 +447,12 @@ protection and verifies that appending cannot change a final block scalar.
 For the loadable upstream syntax examples it checks the exact braces added
 when a bare pair becomes a mapping.
 
+`python scripts/check_replacements.py --all` tries cross-type replacements
+and key renames at existing paths in the upstream examples and the real
+configuration corpus. It checks candidate values, key order and alias
+bindings against a model built from the original data. Refused changes
+must leave both the bytes and the snapshot intact.
+
 `python scripts/check_mutations.py` exercises sequences of operations across
 encodings. Each case checks a failed transaction, a successful transaction,
 the intermediate values and the committed state. On failure it prints a
@@ -328,3 +475,16 @@ same script by absolute path with the previous checkout as the working
 directory. Use the same Python version, dependencies and `PYTHONHASHSEED`.
 Check matching output digests and parser counts before comparing times.
 Timings exclude process startup, browser rendering and network activity.
+
+For paired measurements, run the frozen gate in each trusted checkout first.
+From the candidate checkout with Ruff on the search path, run the following
+command.
+
+```sh
+python scripts/rsi_fitness.py --before ../prior-checkout --output output/fitness.json
+```
+
+The script collects coverage, test counts, C901 scores, call counts, traced peaks
+and artifact sizes. It times three pairs in forward, reverse and forward
+order with a fixed hash seed, retains the raw samples and compares workflow
+digests. It executes Python code from both trees. Use only trusted checkouts.

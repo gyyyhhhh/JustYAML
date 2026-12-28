@@ -1,202 +1,278 @@
-# JustYAML 0.1.0 verification
+# JustYAML 0.1.0 verification record
 
-**Local verification passed on December 28, 2026.** The editor can add and
-remove entries in block and flow collections. A transaction can commit changes
-across several documents or discard all draft edits. The reader can yield one
-document at a time. The CLI now has a JSON report, and the playground opens
-local files and selects ambiguous words and errors in the source.
-[Examples and limits](docs/TRADE_OFFS.md) describe each operation.
+Verified on Windows on 28 December 2026. This revision on `feat/v0.1-sprint`
+contains the Gen 6 candidate and this report. Its parent is `142decf`.
+The original uncommitted implementation was preserved in `0d4c999d5ae747a62176ee1f958d10a3d19bd086`.
+The main branch, README, packaging metadata, release workflow, frozen
+checks and their digest manifest were left unchanged. Nothing was published.
 
-The comparison starts from the 54-file working snapshot, including changes
-already present on top of `3d2657d`. That snapshot passed 521 tests before
-this iteration. The candidate used a separate clean checkout with Git tree
-`feb1049705f72d9097dc8c7869fc3a020ae31a64`. Two additional checks
-for WASM and value round trips were run against that build and added to the
-extended script. The library, playground and installation packages are
-unchanged from the measured build. The working branch remains local.
-No publication or star count was part of these checks.
+**Both the frozen and extended checks passed.** All 775 tests passed with
+1,773 statements and 684 branches covered, zero exclusions and zero skips.
+The remaining measurement caveats are the variable wall-clock peaks in fuzz
+runs and intermittent Windows process faults in earlier benchmark attempts.
+Neither a consistent sub-4 ms fuzz maximum nor a cause for those faults
+has been established.
 
-## Correctness
+## What changed
 
-| Check | Observed result |
+| Generation | Scope |
 | --- | --- |
-| Frozen files | All 15 hashes matched before and after the checks. The manifest matched the independent backup. |
-| YAML test suite | 402/402 on `data-2022-01-17`. 308 event streams, 279 applicable JSON references and 94 rejections. |
-| Python tests | 623 passed, including the 402 suite cases. Zero skips. All 1,245 statements and 514 branches covered, with no excluded lines. |
-| Static checks | Strict mypy passed for 10 library modules. Ruff formatting, lint and C901 checks passed across 32 Python files. Node checked both browser entry points. |
-| Alias limits | Ten rejections out of ten attempts. The slowest took 0.7749 ms under a 5 ms ceiling. |
-| Fuzzing | 3,000,000 inputs, seed 697761, 8 shards. 530,816 accepted. Zero unhandled exceptions, crashes or hangs. The slowest case took 4.277 ms. |
-| Compatibility | 66,593 inputs matched the starting snapshot on syntax, offsets, rendering, events, audit, values, loading options and errors. |
-| Configuration corpus | 1,161 distinct nonempty inputs rendered byte for byte. Raw and parsed reads agreed. Quoting affected 175 files and was idempotent. |
-| Scalar edits | 49,144 individual changes and 49,144 values changed in batches across 1,157 files. |
-| Structural edits | 25,490 add/remove cycles across 1,159 configurations restored the original bytes. Two additional appends correctly left the stream untouched. |
-| Generated workflows | 10,000 commits, 10,000 rollbacks and 80,000 comparisons with the Python model, seed 20261229. |
-| Installed distribution | Zero runtime dependencies, type marker present, source files matched, six documentation examples and CLI checks passed. |
-| Wheel CLI | 1,593 inputs exercised both JSON audit and quoting. 1,497 were valid, 96 produced structured errors and no partial quote output. |
-| Typed values | 114,344 round trips through the wheel. Groups of 256 covered all 1,112,064 Unicode scalar values. The other cases used 50,000 binary64 values, 50,000 strings and 10,000 nested values. |
+| 0 | Fixed whitespace-only block edits, Boolean sequence indices and bounded JSON projection of compound keys. Added regression tests and the fitness recorder. |
+| 1 | Separated serialization from stream editing, split parser and resolver routines, and exposed error reason and offset. |
+| 2 | Tracked line starts, reduced property allocation and plain-token lookups, and avoided boxing unanchored scalar leaves. |
+| 3 | Added opt-in block output, snapshot-scoped path indexes, subtree reads, replacement and key renaming. |
+| 4 | Added batch audit and validation, events, JSON conversion, unified diff and per-file atomic quoting. |
+| 5 | Split YAML and JSON highlighting. Added file drops, difference details, Markdown and JSON reports, and downloads. |
+| 6 | Covered original entries across the corpus, fixed empty keys and tab-separated or omitted block values, guarded short scalar scans and verified packaging across interpreters. |
 
-The corpus comes from GitHub Actions starter workflows, Kubernetes examples,
-Docker Compose and Home Assistant. The edit checks compare against separately
-updated Python values. Individual scalar checks also compare the untouched
-prefix and suffix. Two corpus files had no addressable collection and four
-had no eligible direct scalar. The official suite describes one fixed data
-release. Passing it does not establish conformance on every possible input.
+## Gate results
 
-On separate copies of the same configurations, the deletion check sampled
-the first, last and a deterministic third path in each eligible document.
-It removed 3,344 existing entries, including 1,268 entire subtrees. Another
-92 attempts would have removed a referenced anchor. Each was rejected and
-left the source unchanged.
+The counts cover the library. C901 is the highest Ruff score across
+`src`, `tests`, `scripts` and `web`. The last three columns are milliseconds
+from each generation's primary frozen run, including slower runs.
+The loader column is a median for 4,000 bytes. Alias and fuzz times are maxima.
 
-A second pass tried structural edits on the 306 upstream streams that load
-with the default resolution rules. It checked 419 collection paths. In 14
-cases a sequence contained a bare pair, such as `[a: 1]`. Adding a second
-key requires braces. Removing the new key leaves `[{a: 1}]`. The check
-requires those two braces and exact preservation of every other byte.
+| Gen | Revision | Tests | Statements / branches | Comparison inputs | C901 | Loader | Alias | Fuzz |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Start | 0d4c999 | 623 | 1,245 / 514 | — | 10 | 2.741 | 0.5959 | 3.939 |
+| 0 | 096a7c6 | 652 | 1,250 / 518 | 66,593 | 10 | 2.825 | 0.8985 | 4.345 |
+| 1 | 6580974 | 654 | 1,296 / 512 | 66,593 | 8 | 3.097 | 0.5921 | 6.309 |
+| 2 | be0d3df | 662 | 1,370 / 544 | 76,593 | 8 | 1.816 | 0.5011 | 4.345 |
+| 3 | ec46e15 | 719 | 1,620 / 624 | 76,593 | 8 | 2.043 | 0.9697 | 5.055 |
+| 4 | 10ecf5f | 751 | 1,752 / 678 | 76,593 | 8 | 1.927 | 0.4220 | 3.571 |
+| 5 | 142decf | 751 | 1,752 / 678 | 76,593 | 7 | 1.624 | 0.4952 | 4.721 |
+| 6 | This revision | 775 | 1,773 / 684 | 86,593 | 7 | 3.247 | 0.9913 | 8.378 |
 
-### Regression cases from this iteration
+All comparisons above had zero differences in the recorded observations.
+The final comparison ran against **both** Gen 5 and the original baseline.
+It checked representations, rendered bytes, syntax events, audit results,
+resolution options and diagnostics. The baseline check also verified all
+16 package exports and 37 public names previously visible in `justyaml.emitter`.
+Intentional editor fixes and browser projections have their own assertions.
 
-- A Kubernetes example ends with a literal block scalar without a final
-  line break. Appending a new line can change its string value. The editor
-  inserts a mapping key before the final entry when necessary. Two sequence
-  appends that would change the value were rejected with the source intact.
-- Removing a field from `{ a: 1 , }` must preserve spaces around the
-  trailing comma. The deletion now chooses the separator before a final
-  entry. The tests also cover compact mappings, indentless lists, mixed
-  line endings, non-ASCII text and lookup of a NaN key by identity.
-- Deleting an anchor could silently redirect an alias to an older anchor
-  with the same value. The editor checks bindings in serialization order
-  and refuses the deletion if a surviving alias depends on it.
-- A generator feeding a batch can itself edit the stream. Stale offsets
-  could then refer to the wrong field. The editor checks the original
-  snapshot and refuses to commit the stale batch or transaction.
-- The emitter now charges separators, quotes, escapes and each use of a
-  repeated value before joining the final string. A list with 255 copies
-  of a 65,536-character plain string produced 16,712,191 characters.
-  A 256th copy exceeded the limit. The failed transaction left the original
-  stream unchanged.
-- On a narrow viewport, navigating back from a long line could leave the
-  first columns outside the editor. The browser now scrolls back to the
-  start whenever the target fits. Output length checks include the last
-  projected string.
+- The pinned `data-2022-01-17` suite passed all 402 cases. It supplied 308
+  valid event streams, 279 JSON references within that set and 94 rejections.
+- The 1,161 distinct nonempty real files round-tripped byte for byte. They
+  comprised 174 starter workflows, 42 examples, 39 Compose files and 906
+  Home Assistant files.
+- The final primary run rejected all 10 alias-expansion probes. Its maximum
+  was 0.9913 ms against the frozen 5 ms limit. The extended run measured
+  1.6578 ms. Both ran 3,000,000 seeded fuzz inputs across eight shards,
+  accepted 530,816 and recorded zero unhandled exceptions, crashes or hangs.
+  Their maxima were 8.378 and 8.843 ms. Gen 4 measured 3.571 ms.
+  The 4 ms fuzz target and the 1 ms alias target were not consistently met.
+  In a separate Gen 2 diagnostic the 19-byte input that took 5.855 ms
+  took 0.0044 ms on replay. The timing alone does not identify a cause.
+  See `investigations/gen2-fuzz-diagnosis.log`.
+- `mypy --strict` reported no issues in 14 source files. Ruff 0.17.8 checked
+  formatting, lint and C901 at 7. Node.js v24.14.0 checked both JavaScript
+  entry points separately. All 15 frozen hashes matched before and after.
+  The manifest also matched the copy held outside the repository.
 
-## Browser and packaging
+## Edits, conversions and the offline page
 
-Chromium ran the static site and the standalone file at 1440×900 and 390×844.
-The offline run checked 19 widths from 320 through 1920 pixels at each
-height. No external requests or console errors were observed. It exercised
-selection by location, keyboard navigation, quoting, undo, input limits,
-rejected files, JSON key collisions and oversized output.
+| Exercise | Observed result |
+| --- | --- |
+| Scalar edits | 49,144 individual replacements and 49,144 batched replacements. Four files had no eligible direct scalar. |
+| Local additions and removals | 25,490 round trips per style, each restored the starting bytes. Two appends were refused to preserve a final block scalar. |
+| Existing entries | 3,344 deletions included 1,268 subtrees. Another 92 deletions were refused to preserve anchors. |
+| Rename and replace | 164,614 trials across 1,161 files. 73,708 block and 23,711 scalar replacements, 67,029 renames and 166 protected anchor refusals. |
+| Upstream edit cases | 306 loadable streams, 419 collection paths per style, 14 bare pairs promoted to mappings. Of 3,734 further operations, 16 anchor and 97 tag conflicts were refused. |
+| Drafts | 1,159 duplicate-key rollbacks and two comment-only inputs checked. Another 10,000 seeded transactions committed and 10,000 rolled back across 120,000 observations. |
+| Installed values | Each style passed 114,344 round trips including groups covering 1,112,064 Unicode scalars, 50,000 float64 values, 50,000 strings and 10,000 nested values. |
+| Actual limits | Both styles handled an exact 16,777,216-byte example and 100,000 nodes. One-over inputs were refused. Five byte encodings retained the prior snapshot on overflow. |
+| Legacy CLI | 1,593 inputs, 1,497 accepted, 96 input errors and 179 findings. All 4,779 status, stdout and stderr comparisons matched across audit, JSON audit and quoting. |
 
-On both viewports, downloads matched the expected bytes before quoting,
-after quoting and after undo for UTF-8 and both byte orders of UTF-16 and
-UTF-32. The examples contained a BOM and mixed line endings. Typing or
-pasting resets the download to UTF-8 with LF. The editor accepts local files
-up to 256 KiB and displayed text up to 65,536 UTF-16 code units.
+On a 5,000-entry mapping, a profile counted 5,001 scalar conversions for a
+cold `get`, one for a repeated lookup and 10,000 for `load` on the same
+tree. A committed rename invalidated the old path. A selected alias graph
+resolved three source scalars and preserved shared references while leaving
+an unrelated broken alias untouched. See `read-scope.log`.
 
-The offline WASM check loaded the embedded Pyodide runtime and the exact
-same package as the static site, using a test worker entry point. CPython
-3.12.7 on Emscripten passed all 402 cases, all 1,161 validated byte round
-trips and the six guide examples without external requests.
+The static playground passed in Chromium at 1440 × 900 and 390 × 844.
+The standalone page also passed offline at both sizes, with 19 width checks
+from 320 to 1920 pixels, five file codecs through both picker and drag/drop,
+mark alignment, clipboard fallback, report limits, downloads, keyboard
+navigation, quote preview, apply and undo. An additional offline 1024-pixel
+session opened a difference and closed it with Escape. No errors or warnings
+appeared in its console.
 
-An additional CPython comparison checked the browser worker's Python
-function on the benchmark input and 1,593 pinned inputs. All previous
-response fields matched. It verified 279 warning locations and 96 error
-positions. The new source metadata changes the full response digest.
+The embedded Pyodide interpreter (Python 3.12.7) repeated the 402-case suite,
+1,161 validated round trips and all nine guide examples, with no external
+requests or console errors. Across 1,593 native browser-comparison inputs,
+1,576 matched the old projected fields. Sixteen compound-key projections
+changed as intended. One `!!omap` input now displays PyYAML's pairs as arrays.
+The new detail fields were compared separately from the legacy previews.
 
-All 623 tests, complete coverage and isolated wheel installs passed on
-CPython 3.10.20, 3.11.16, 3.12.14, 3.13.15, 3.14.11, 3.15.3 and free-threaded
-3.15.3 on Windows. These are single-process library checks. Concurrent edits
-to one stream, GitHub-hosted runners, Pages and PyPI publishing were not tested.
+## Interpreter matrix
 
-## Timings and memory
+Each environment ran the complete test suite in a separate source copy
+with `PYTHONFAULTHANDLER=1`. All ten reported the same test and coverage
+counts as the primary run. Each built a fresh virtual environment, installed
+the same wheel offline with no dependencies and checked its source bytes,
+type marker, nine examples and CLI behavior.
 
-For 5,000 documents in 247,780 bytes the two readers produced identical
-result digests. In a separate pass, `tracemalloc` measured peak Python
-allocations of 3,163,731 bytes for `load_all` and 256,195 bytes for
-`iter_load`, a 91.9% decrease. Median times over seven runs were 245.440
-and 252.380 ms respectively. Both started with the input bytes already
-allocated. The iterator keeps this buffer in memory throughout the read.
+| CPython | Environment identifiers in the evidence |
+| --- | --- |
+| 3.10.20 | `310` and `310-alt` |
+| 3.11.16 | `311` |
+| 3.12.10 | `312-alt` |
+| 3.12.14 | `312` |
+| 3.13.15 | `313` and `313-alt` |
+| 3.14.11 | `314` |
+| 3.15.3 | `315` and the free-threaded build `315t` |
 
-| Workload | Starting snapshot (ms) | Candidate (ms) | Change in time |
+A separate typed client passed strict mypy checking and executed against
+the installed wheel. CPython 3.12.10 and 3.12.14 independently produced
+identical wheel and source archive hashes.
+
+## Performance and size
+
+The final comparison used CPython 3.12.14, `PYTHONHASHSEED=0`, the same
+logical processor for both trees and fresh processes for each benchmark.
+Three paired rounds ran in forward, reverse and forward order. Each table
+entry is the median of the three program medians. Negative changes mean
+less elapsed time. All eight workflow output digests matched in every
+pair. Raw samples are in `output/verification/rsi/paired/gen6-fitness.json`.
+
+| Workload | Original ms | Gen 6 ms | Change |
 | --- | ---: | ---: | ---: |
-| CLI audit | 5.800 | 5.489 | −5.36% |
-| CLI quote | 11.049 | 9.460 | −14.38% |
-| Browser comparison function | 28.843 | 27.983 | −2.98% |
-| Load a 6,590-byte configuration | 4.900 | 4.301 | −12.22% |
-| Load 1,000 integers in a flow sequence | 5.607 | 4.594 | −18.07% |
-| Load 54,000 characters of quoted text | 0.322 | 0.326 | +1.24% |
-| 100 individual edits | 510.204 | 441.749 | −13.42% |
-| The same 100 edits in a single batch | 9.567 | 8.186 | −14.44% |
+| JustYAML | 2.513 | 1.268 | -49.5% |
+| PyYAML SafeLoader | 7.722 | 7.901 | +2.3% |
+| ruamel.yaml safe pure | 12.465 | 12.583 | +0.9% |
+| cli-audit | 4.630 | 2.711 | -41.4% |
+| cli-quote | 8.476 | 5.149 | -39.3% |
+| web-compare | 24.715 | 22.083 | -10.6% |
+| load | 3.821 | 2.264 | -40.7% |
+| flow-sequence | 4.076 | 2.501 | -38.6% |
+| quoted-text | 0.280 | 0.165 | -41.1% |
+| 100-set | 409.616 | 243.491 | -40.6% |
+| 100-set-many | 7.457 | 4.693 | -37.1% |
+| load_all | 231.481 | 131.007 | -43.4% |
+| iter_load | 233.588 | 132.425 | -43.3% |
 
-Each cell is the median of three run medians on this host. The run order
-was before then after, after then before, before then after. Each edit row
-used five groups of one call. The other rows used nine groups of three.
-Seven output digests matched exactly. The browser response comparison above
-accounts for the extra fields in the remaining workload. Parser invocation counts
-were unchanged. The CLI runs in process and the browser function runs in
-CPython. These measurements exclude startup, rendering and network activity.
-Small differences can reflect run-to-run variation. In the candidate, one
-batch parsed twice and took 8.186 ms compared with 101 parses and 441.749 ms
-for individual edits. Both produced the same bytes.
+The 4,000-byte sample took **1.268 ms**, a 49.5% reduction
+from the preserved baseline. This paired median met the 1.90 ms target.
+The comparison loaders took 6.23× and 9.92× as long on the same input.
+Across 200 loads, raw profiler calls fell from 5,378,602
+to 1,687,602 (68.6% fewer).
+In a separate adjacent-generation comparison the loader measured
+1.734 ms for Gen 5 and
+1.283 ms for Gen 6.
 
-An earlier attempt at this paired benchmark stopped before the first
-candidate timing. Windows reported an access violation during the initial
-comparison. The active Python frame was in the PyYAML scanner. The cause
-remains unknown. The table uses a fresh, complete set of three pairs.
-Repeating the same CLI and comparison checks in 40 new processes, half
-with the debug allocator, produced the expected digest on all 200 runs.
-See `timing-exception.log` and `comparison-stress.log` in the verification
-directory. This event occurred outside the fuzzing run.
+With 5,000 documents, `iter_load` used 255,610 traced bytes
+against 3,163,146 for `load_all` (8.08%). Both readers
+produced the same result digest. The timer excludes allocation tracing.
+The input buffer stays resident for both readers.
 
-The separate frozen benchmark on a 4,000-byte service configuration measured
-2.856 ms for JustYAML, 8.554 ms for PyYAML SafeLoader and 14.067 ms for
-ruamel.yaml in pure Python mode. These numbers describe this sample and
-machine only.
+| Gen | Paired ms | Raw calls / 200 loads | One load, peak B | 5,000 documents, iterator / list peak B | Wheel B | Offline HTML B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Start | 4.029 | 5,378,602 | 146,779 | 256,195 / 3,163,731 | 24,715 | 18,734,911 |
+| 0 | 3.862 | 5,378,602 | 146,779 | 256,195 / 3,163,731 | 24,849 | 18,735,503 |
+| 1 | 4.135 | 5,359,602 | 146,739 | 256,107 / 3,163,643 | 26,095 | 18,737,111 |
+| 2 | 2.426 | 1,977,602 | 145,987 | 255,602 / 3,163,138 | 27,232 | 18,738,623 |
+| 3 | 2.466 | 1,977,602 | 145,987 | 255,602 / 3,163,138 | 31,607 | 18,744,331 |
+| 4 | 2.257 | 1,977,602 | 145,987 | 255,602 / 3,163,138 | 33,800 | 18,747,199 |
+| 5 | 2.652 | 1,977,602 | 145,987 | 255,602 / 3,163,138 | 33,800 | 18,758,663 |
+| 6 | 1.268 | 1,687,602 | 148,619 | 255,610 / 3,163,146 | 34,756 | 18,759,939 |
 
-## Reproduce
+The curve uses the same corrected profiler for every revision. The first
+recorder read `pstats.Stats`, which can merge generated constructors sharing
+a filename, line and function name. Its totals differed even for unchanged
+code. The revised counter sums `Profile.getstats()` entries before grouping
+hotspots. Earlier captures are retained under `original/`. The original
+Gen 2 timing pair was 2.785 to
+1.705 ms.
 
-The main gate used Windows, CPython 3.12.14, Node.js v24.14.0 and Git Bash.
-It reused the digest-checked input archives and a local Chromium installation.
-On this machine `PLAYWRIGHT_NODEJS_PATH` selected the system Node executable
-and `PLAYWRIGHT_BROWSERS_PATH` selected the browser cache.
+These measurements describe a local Windows machine and specific inputs.
+Background activity varied during the historical replay. Compare each
+revision with its own paired control. The two Gen 6 gate runs overlapped
+other verification jobs and measured 3.247 and 3.035 ms. The
+CPython 3.12.10 preflight measured 1.749 ms on the same library source.
+Seven of eight workflows improved by more than 35% in the final pair.
+The remaining workload, `web-compare`, also runs a second parser and
+improved by 10.6%, below 20%. In the comparison with Gen 5, `cli-audit`
+rose from 3.214 to 3.275 ms while the other seven medians decreased.
 
-```bash
-python -m pip install -r oracle/requirements.txt
-python -m playwright install chromium --only-shell
-bash scripts/verify_extended.sh
+Historical comparisons showed substantial variation. For instance, the
+Gen 3 flow sequence took 3.350 ms before and 3.214 ms after in the original
+run. In the replay it took 4.551 and 6.923 ms respectively. The unmodified
+PyYAML comparator also varied in that replay, from 10.045 to 13.809 ms.
+The measurements support a faster final tree on the tested workloads.
+They cannot establish a speedup at every intermediate step.
+
+## Failed attempts and follow-up
+
+- An early Gen 1 document benchmark reported unexpected trailing content
+  at line 19,426 and then exited with Windows status `0xc0000374` during
+  garbage collection. Twelve independent replays of the earlier trees
+  passed using the default and debug allocators. A later unconstrained
+  timing replay hit three `0xc0000005` access violations during document
+  loading, profiling and the PyYAML comparator. The six historical pairs
+  completed with fixed processor affinity. The evidence does not establish
+  the cause. See `investigations/gen1-timing-exception.log`, `investigations/doc-replay.log`
+  and `investigations/replay/`.
+- The first CLI comparison used `samefile` on an import path inside a ZIP.
+  The checker now tests the current module's physical path first. A later
+  CLI process exited without a diagnostic. Explicit fault reporting and
+  independent reruns completed all 4,779 comparisons.
+- The Gen 3 gate rejected lines automatically excluded by type overloads.
+  A typed missing-value sentinel restored zero exclusions. No coverage
+  settings, test cases or thresholds were relaxed.
+- The first standalone clipboard-denial test invoked the mock during
+  setup. The corrected test clicks the copy control and verifies the
+  selected fallback text. A separate corpus probe identified the `!!omap`
+  projection, which is now covered in the offline test.
+- The first short-line optimization failed seven existing tests by treating
+  a following comment as a key. The shortcut now defers comments to the
+  normal scanner. Four indentation regressions and 10,000 generated
+  sibling-line comparisons were added. The earlier candidate's failing
+  gate remains in `investigations/gen6-candidate.log`.
+
+## Reproduction and integrity
+
+Run from the candidate root with the frozen requirements, Chromium,
+Node.js, Ruff and Git Bash or Bash available. Set `prior` to a trusted
+extraction of `0d4c999`. The script imports and executes code from that tree.
+
+```sh
+export PYTHONUTF8=1 PYTHONHASHSEED=0 PYTHONFAULTHANDLER=1
+prior=../gen0-snapshot
+sha256sum -c oracle/FROZEN_SHA256.txt && bash oracle/verify_all.sh
+bash scripts/verify_extended.sh "$prior"
+ruff format --check src tests scripts web
+ruff check src tests scripts web
+ruff check --select C901 --config lint.mccabe.max-complexity=7 src tests scripts web
+node --check web/app.js
+node --check web/worker.js
+(cd "$prior" && bash oracle/verify_all.sh)
+python scripts/rsi_fitness.py --before "$prior" --output output/fitness.json
 ```
 
-The script starts with the frozen gate. It saves the output of each stage
-under a new `output/verification-*` directory. The bundle includes the
-recorded logs in `output/verification/` and file hashes in `SHA256SUMS`.
-Review screenshots are archived in `output/verification/screenshots/`.
-A rerun writes fresh screenshots to `output/playwright/`. An earlier
-recheck changed eight antialiased pixels at the edge of a button, so
-regenerated screenshots are kept separate from the archived evidence.
-Use `sha256sum -c SHA256SUMS` in the extracted bundle to verify all files.
+The ZIP places `SHA256SUMS` at its root. Run `sha256sum -c SHA256SUMS` there
+before and after rebuilding. The manifest omits itself. The archive has a
+separate SHA-256 sidecar. The review package includes the source, both
+distributions, static site, single-file page, screenshots, evidence and
+two binary-safe patches. `output/JustYAML-incremental.patch` starts at
+`0d4c999`. `output/JustYAML-RSI.patch` starts at `3d2657d`. Both apply in
+either direction on clean trees. To recover the baseline without Git
+history, apply the incremental patch in reverse to **a separate copy** and
+check `output/verification/rsi/preexisting.sha256` from its root.
 
-For the optional historical comparison, use a separate, trusted copy of the
-starting snapshot. The bundle includes `output/JustYAML-incremental.patch`.
-Applying it in reverse in a **separate copy** restores the 54 earlier source
-files. From the root of that copy in Bash, keep line endings unchanged for
-the byte comparison. The Git override applies only to this command.
-
-```bash
-git -c core.autocrlf=false apply --reverse output/JustYAML-incremental.patch
-sha256sum -c output/verification/preexisting.sha256
-```
-
-Then supply its path as the argument to `bash scripts/verify_extended.sh`.
-Run the same workflow benchmark in each checkout with the same interpreter
-and `PYTHONHASHSEED=0`.
-
-### SHA-256 of verified files
+The evidence folder `output/verification/rsi/` includes `extended/` logs,
+`gates/` results by generation, `matrix/` interpreter logs, `paired/`
+records and `investigations/`. Portable log copies replace local directory
+prefixes. All original experiment logs remain in the local lab. Input
+archives, interpreters and browser executables are external prerequisites
+for rerunning the tests. The offline page itself is self-contained.
 
 ```text
+d57c9a854e7eeb7ab69e8743fe34f38ec3a8ebfaef131e1effdd34a5997b9118  dist/justyaml-0.1.0-py3-none-any.whl
+f86ebab3435820cc1b13d743bb7e183512f31240bf4842ebfa8b010c3e287dc1  dist/justyaml-0.1.0.tar.gz
+0978575d86ad74a6b8a6da0fa27457a1da19a32640f68c8b2b389139ee251461  output/JustYAML.html
+5aa987f499e349459de9ae9faece0d0419b5a72099022efc6707712982dd4e77  web/dist/justyaml.zip
 c8b474352f0c2d2ab3c3c891fb75bd3cf8961b64c4d7e082ac29748a74a0f938  oracle/FROZEN_SHA256.txt
-99f45e8a30366961f17dc295335a2704167b4e2966a61b9581a91de3bbb8729a  dist/justyaml-0.1.0-py3-none-any.whl
-a1c96dc6e82ca145108b257e420a24c09c0a6ac29def310d875d988aba4751f6  dist/justyaml-0.1.0.tar.gz
-24df915c66e14b445c0642bd58b08564d238c28866d470e5af8aa45b31183e07  output/JustYAML.html
-6fb0bb02b7fb4320143817226b537be11bacb5b3db8a0d2e65bc8767e8fbec4b  web/dist/justyaml.zip
 ```
+
+The gate covered local builds only. Hosted CI, publishing, uploads, remote
+branches and a merge to `main` are outside this verification.

@@ -299,6 +299,9 @@ def check_highlight(page: Page) -> None:
     expect(page.locator("#pyyaml.error")).to_be_visible()
     expect(page.locator("#copy-json")).to_be_disabled()
     expect(page.locator("#download-json")).to_be_enabled()
+    run_text(page, "!!omap\n- player: 65\n- other: 63\n")
+    assert json.loads(page.locator("#pyyaml").inner_text()) == [["player", 65], ["other", 63]]
+    expect(page.locator("#changes tr")).to_have_count(2)
     # Strings with escaped quotes, exponents, repeated values and long outputs
     # must not shift the indexes of subsequent differences.
     run_text(page, 'v: [1.0e+40, "x\\"on", true, null, ' + "a" * 30000 + ', on, "on", no]')

@@ -15,6 +15,10 @@ from .scanner import BREAK, PREFIX, SPACE, Properties
 # multi-line tokens and longer candidates to the full grammar.
 SIMPLE_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,1023}(?=:(?:[ \t\n]|$))")
 
+# A scalar followed by a sibling cannot fold into the next line. Only
+# take this shortcut when the following indentation is unambiguous.
+SIMPLE_LINE = re.compile(r" ([a-zA-Z0-9_][a-zA-Z0-9_./-]{0,127})\n( *)(?=[^ \t\n#\ufeff])")
+
 Context = Literal["root", "marker", "item", "value", "explicit"]
 
 
@@ -104,9 +108,7 @@ class Parser(FlowParser):
             and self.text[pos] == " "
             and self.text[pos + 1] not in " \t\n#&!-?"
         ):
-            # Inline values cannot introduce compact block collections.
-            self.i += 1
-            return self._block_content(parent, depth, self.i)
+            return self._inline_value(parent, depth, pos)
         outer = props = None
         insert = self.i
         text = self.text
@@ -139,6 +141,15 @@ class Parser(FlowParser):
             parent, depth, start, props, sequence=sequence, indentless=indentless, compact=compact
         )
         return self.decorate(node, outer) if outer else node
+
+    def _inline_value(self, parent: int, depth: int, pos: int) -> Node:
+        # A simple line can consume the next sibling's indentation once.
+        line = self.text[pos + 1] not in "'\"[{|>" and SIMPLE_LINE.match(self.text, pos)
+        if line and line.end() - line.start(2) <= parent:
+            self.i, self.line = line.end(), line.start(2)
+            return Node("scalar", pos + 1, line.end(1), line[1], ":")
+        self.i += 1
+        return self._block_content(parent, depth, self.i)
 
     def _block_content(
         self,

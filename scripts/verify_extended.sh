@@ -23,13 +23,14 @@ record gate bash oracle/verify_all.sh
 record standalone python scripts/check_standalone.py
 record wasm python scripts/check_wasm.py
 record wheel python scripts/check_wheel.py
-record cli python -I -S scripts/check_cli.py "$@"
-record values python -I -S scripts/check_values.py
+record cli python -I -S -X faulthandler scripts/check_cli.py "$@"
+record values python -I -S -X faulthandler scripts/check_values.py
 if (( $# == 1 )); then
     record comparison python scripts/check_equivalence.py "$1"
 fi
 record edits python scripts/check_edits.py --all-values
 record structures python scripts/check_structures.py --all
+record replacements python scripts/check_replacements.py --all
 record mutations python scripts/check_mutations.py
 record workflows python scripts/bench_workflows.py
 record documents python scripts/bench_documents.py
