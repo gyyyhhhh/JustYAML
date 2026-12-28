@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "justyaml"
+version = "0.1.0"
+description = "YAML 1.2 events, safe Core loading and source-preserving edits"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+classifiers = ["Typing :: Typed", "Programming Language :: Python :: 3 :: Only"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/justyaml"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/justyaml", "pyproject.toml", "LICENSE", "docs/TRADE_OFFS.md"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests", "oracle"]
+addopts = "-ra --strict-markers"
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
