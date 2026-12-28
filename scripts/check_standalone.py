@@ -2,6 +2,7 @@
 
 import json
 import os
+from base64 import b64encode
 from pathlib import Path
 
 from playwright.sync_api import Browser, Page, expect, sync_playwright
@@ -262,12 +263,178 @@ def check_files(page: Page, width: int) -> None:
     expect(page.locator("#count")).to_have_text("3")
 
 
+def run_text(page: Page, text: str) -> None:
+    source = page.locator("#source")
+    source.fill(text)
+    source.press("Control+Enter")
+    expect(page.locator("#status")).to_have_attribute("data-state", "ready")
+    assert page.locator("#paint").text_content() == text + "\n"
+
+
+def check_highlight(page: Page) -> None:
+    run_text(
+        page,
+        "\ufeff---\n# overview\nname: &n !!str foo#bar  # note\nref: *n\n"
+        'title: "snow # 雪"\nbody: |- # literal\n  # text\n  *not-an-alias\n'
+        "folded:\n  >+\n    # text\nnext: !custom end # last\n...\n",
+    )
+    for css, content in {
+        "doc": ["---", "..."],
+        "comment": ["# overview", "# note", "# literal", "# last"],
+        "tag": ["!!str", "!custom"],
+        "anchor": ["&n"],
+        "alias": ["*n"],
+        "block-head": ["|-", ">+"],
+    }.items():
+        assert page.locator("#paint ." + css).all_text_contents() == content
+    assert "foo#bar" in page.locator("#paint .str").all_text_contents()
+    run_text(page, "a: \"two\n  # lines\"\nb: 'can''t # stop'\nc: !<tag:yaml.org,2002:str> test")
+    expect(page.locator("#paint .comment")).to_have_count(0)
+    expect(page.locator("#paint .tag")).to_have_text("!<tag:yaml.org,2002:str>")
+    run_text(page, "[a, b]: 1\n? {y: 2, x: one}\n: ok\n")
+    assert json.loads(page.locator("#justyaml").inner_text()) == {
+        '["a", "b"]': 1,
+        '{"x": "one", "y": 2}': "ok",
+    }
+    expect(page.locator("#pyyaml.error")).to_be_visible()
+    expect(page.locator("#copy-json")).to_be_disabled()
+    expect(page.locator("#download-json")).to_be_enabled()
+    # Strings with escaped quotes, exponents, repeated values and long outputs
+    # must not shift the indexes of subsequent differences.
+    run_text(page, 'v: [1.0e+40, "x\\"on", true, null, ' + "a" * 30000 + ', on, "on", no]')
+    expect(page.locator("#justyaml .mark")).to_have_text(['"on"', '"no"'])
+    expect(page.locator("#pyyaml .mark")).to_have_text(["true", "false"])
+    expect(page.locator("#justyaml .num")).to_have_text("1e+40")
+
+
+def download_bytes(page: Page, button: str, filename: str) -> bytes:
+    with page.expect_download() as event:
+        page.locator("#download-" + button).click()
+    assert event.value.suggested_filename == filename
+    return event.value.path().read_bytes()
+
+
+def check_exports(page: Page, width: int) -> None:
+    page.evaluate("""Object.defineProperty(navigator, "clipboard", {configurable: true,
+        value: {writeText: async text => { window.copied = text; }}})""")
+    run_text(page, 'id: 9007199254740993\n"名|<b>": on\n')
+    page.locator(".path-link").click()
+    dialog = page.locator("#difference")
+    expect(dialog).to_be_visible()
+    expect(page.locator("#difference-path")).to_have_text('["名|<b>"]')
+    expect(page.locator("#left-cell")).to_have_text('"on"')
+    expect(page.locator("#right-cell")).to_have_text("true")
+    expect(page.locator("#left-type")).to_have_text("string")
+    expect(page.locator("#right-type")).to_have_text("boolean")
+    assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth && e.offsetWidth <= innerWidth")
+    page.screenshot(path=ROOT / f"output/playwright/detail-{width}.png")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    page.locator("#copy-json").click()
+    report = json.loads(page.evaluate("window.copied"))
+    assert report == {
+        "shown": 1,
+        "total": 1,
+        "differences": [
+            {
+                "path": '["名|<b>"]',
+                "justyaml": {"type": "string", "text": '"on"', "shortened": False},
+                "pyyaml": {"type": "boolean", "text": "true", "shortened": False},
+            }
+        ],
+    }
+    page.locator("#copy-markdown").click()
+    text = page.evaluate("window.copied")
+    assert "名&#124;&#60;b&#62;" in text and "(string)" in text and "<b>" not in text
+    output = download_bytes(page, "json", "example.json")
+    assert json.loads(output) == {"id": 9007199254740993, "名|<b>": "on"}
+    page.locator("#show-events").click()
+    events = download_bytes(page, "events", "example.events.txt")
+    assert events.decode() == page.locator("#events").inner_text() + "\n"
+    assert events.startswith(b"+STR\n") and events.endswith(b"-STR\n")
+    page.locator("#show-values").click()
+    page.locator("#source").fill("bad: [")
+    for button in ("copy-json", "copy-markdown", "download-json", "download-events"):
+        expect(page.locator("#" + button)).to_be_disabled()
+    page.locator("#source").press("Control+Enter")
+    expect(page.locator("#justyaml.error")).to_be_visible()
+    expect(page.locator("#download-events")).to_be_disabled()
+    expect(page.locator("#download-json")).to_be_disabled()
+    check_report_limits(page)
+
+
+def check_report_limits(page: Page) -> None:
+    run_text(page, "on: " + "x" * 5000 + "\n" + "".join(f"k{i}: yes\n" for i in range(102)))
+    expect(page.locator("#count")).to_have_text("104")
+    expect(page.locator(".path-link")).to_have_count(100)
+    page.locator(".path-link").first.click()
+    expect(page.locator("#left-type")).to_contain_text("4,096")
+    expect(page.locator("#right-type")).to_have_text("missing")
+    page.keyboard.press("Escape")
+    page.evaluate(
+        "() => { navigator.clipboard.writeText = async () => {throw new Error('Denied')}; }"
+    )
+    page.locator("#copy-json").click()
+    expect(page.locator("#copy-manually")).to_be_visible()
+    data = json.loads(page.evaluate("getSelection().toString()"))
+    assert data["total"] == 104 and data["shown"] == len(data["differences"]) == 100
+    first = data["differences"][0]
+    assert first["justyaml"]["shortened"] and len(first["justyaml"]["text"]) == 4096
+    assert first["pyyaml"]["type"] == "missing"
+    page.keyboard.press("Escape")
+    page.evaluate("delete navigator.clipboard")
+
+
+def check_drop(page: Page) -> None:
+    def drop(name: str, data: bytes) -> None:
+        assert page.locator("#source").evaluate(
+            """(source, [name, encoded]) => {
+                const dataTransfer = new DataTransfer();
+                const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+                dataTransfer.items.add(new File([bytes], name));
+                const send = type => source.dispatchEvent(new DragEvent(type, {
+                    dataTransfer, bubbles: true, cancelable: true
+                }));
+                const over = !send("dragover") && !!source.closest(".dragging");
+                return over && !send("drop") && !source.closest(".dragging");
+            }""",
+            [name, b64encode(data).decode("ascii")],
+        )
+
+    text = "\ufeff# drop\r\ncity: 東京\rexpress: YES\n"
+    for codec in ["utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"]:
+        raw = text.encode(codec)
+        drop("設定.YmL", raw)
+        expect(page.locator("#size")).to_have_text(f"{codec.upper()} · {len(raw)} bytes")
+        expect(page.locator("#count")).to_have_text("1")
+        assert download_bytes(page, "yaml", "設定.copy.yaml") == raw
+    assert json.loads(download_bytes(page, "json", "設定.json")) == {
+        "city": "東京",
+        "express": "YES",
+    }
+    for filename, data, message in [
+        ("oops.txt", b"x: 1", ".yml"),
+        ("big.yml", b"x" * 262145, "256 KiB"),
+        ("long.yaml", "🌸".encode() * 32769, "editor limit"),
+        ("error.yaml", b"\x80", "Invalid utf-8"),
+    ]:
+        drop(filename, data)
+        expect(page.locator("#toast")).to_contain_text(message)
+        expect(page.locator("#open-file")).to_be_enabled()
+        assert download_bytes(page, "yaml", "設定.copy.yaml") == raw
+    page.get_by_role("button", name="Booleans", exact=True).click()
+    expect(page.locator("#count")).to_have_text("3")
+
+
 def check_widths(page: Page, width: int, height: int) -> None:
     # Check both sides of each breakpoint while the preview action is visible.
     expect(page.locator("#preview")).to_be_visible()
     for size in WIDTHS:
         page.set_viewport_size({"width": size, "height": height})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), size
+        assert page.locator(".engine:visible, .review .bar").evaluate_all(
+            "bars => bars.every(bar => bar.scrollWidth <= bar.clientWidth)"
+        ), size
         assert page.locator("#inspector").evaluate("bar => bar.scrollWidth <= bar.clientWidth"), (
             size
         )
@@ -310,13 +477,17 @@ def check_offline(browser: Browser, width: int, height: int) -> None:
     check_quotes(page, width)
     check_locations(page, width)
     check_files(page, width)
+    check_highlight(page)
+    check_exports(page, width)
+    check_drop(page)
     check_widths(page, width, height)
     page.close()
     assert not errors, errors
     print(
         f"Chromium {width}x{height} offline=ok examples=ok editor=ok dialogs=ok "
         f"layout=ok widths={len(WIDTHS)} download=ok quotes=ok undo=ok limits=ok "
-        "locations=ok file_codecs=5 external=0 errors=0"
+        "locations=ok file_codecs=5 drop_codecs=5 highlight=ok compound_keys=ok "
+        "details=ok reports=ok clipboard_fallback=ok external=0 errors=0"
     )
 
 

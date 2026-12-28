@@ -34,7 +34,7 @@
     <div class="spacer"></div>
     <p><svg><use href="#lock"/></svg>Runs locally in your browser</p>
     <input id="file-input" type="file" accept=".yml,.yaml,text/yaml,application/yaml" hidden>
-    <button id="open-file" class="flat" title="Open local YAML file" aria-label="Open local YAML file" disabled><svg><use href="#folder"/></svg><span>Open file</span></button>
+    <button id="open-file" class="flat" title="Open or drop a .yaml or .yml file" aria-label="Open local YAML file" disabled><svg><use href="#folder"/></svg><span>Open file</span></button>
   </div>
   <div class="toolbar">
     <div id="examples" aria-label="Examples"></div>
@@ -48,7 +48,7 @@
         <button class="icon" id="restore" title="Reset example" aria-label="Reset example"><svg><use href="#reset"/></svg></button>
         <button class="icon" id="download-yaml" title="Download source" aria-label="Download source"><svg><use href="#download"/></svg></button>
       </div>
-      <div class="editor">
+      <div class="editor" id="drop-zone">
         <pre id="lines" aria-hidden="true"></pre>
         <div class="layer">
           <pre id="paint" aria-hidden="true"></pre>
@@ -74,16 +74,21 @@
         <div class="spacer"></div><span id="doc-state" role="status"></span>
       </div>
       <div id="values" class="pair">
-        <section><div class="engine"><h3>JustYAML</h3><span>1.2 Core</span><button data-copy="justyaml" class="icon" title="Copy JustYAML output" aria-label="Copy JustYAML output"><svg><use href="#copy-icon"/></svg></button></div><pre id="justyaml" tabindex="0"></pre></section>
+        <section><div class="engine"><h3>JustYAML</h3><span>1.2 Core</span><button id="download-json" class="icon" aria-label="Download JustYAML JSON" title="Download JSON" disabled><svg><use href="#download"/></svg></button><button data-copy="justyaml" class="icon" title="Copy JustYAML output" aria-label="Copy JustYAML output"><svg><use href="#copy-icon"/></svg></button></div><pre id="justyaml" tabindex="0"></pre></section>
         <section><div class="engine"><h3>PyYAML</h3><span>SafeLoader</span><button data-copy="pyyaml" class="icon" title="Copy PyYAML output" aria-label="Copy PyYAML output"><svg><use href="#copy-icon"/></svg></button></div><pre id="pyyaml" tabindex="0"></pre></section>
       </div>
       <div id="event-view" hidden>
-        <div class="engine"><h3>JustYAML</h3><span>Parser events</span><button data-copy="events" class="icon" title="Copy events" aria-label="Copy events"><svg><use href="#copy-icon"/></svg></button></div><pre id="events" tabindex="0"></pre>
+        <div class="engine"><h3>JustYAML</h3><span>Parser events</span><button id="download-events" class="icon" aria-label="Download events" title="Download events" disabled><svg><use href="#download"/></svg></button><button data-copy="events" class="icon" title="Copy events" aria-label="Copy events"><svg><use href="#copy-icon"/></svg></button></div><pre id="events" tabindex="0"></pre>
       </div>
     </section>
   </div>
   <section class="panel review">
-    <div class="bar"><h2><svg><use href="#diff"/></svg>Differences <span id="count">–</span></h2><div class="spacer"></div><span id="summary"></span></div>
+    <div class="bar"><h2><svg><use href="#diff"/></svg>Differences <span id="count">–</span></h2><div class="spacer"></div><span id="summary"></span>
+      <div class="report-actions" role="group" aria-label="Copy difference report">
+        <button id="copy-markdown" aria-label="Copy differences as Markdown" title="Copy differences as Markdown" disabled><svg><use href="#copy-icon"/></svg>Markdown</button>
+        <button id="copy-json" aria-label="Copy differences as JSON" title="Copy differences as JSON" disabled><svg><use href="#copy-icon"/></svg>JSON</button>
+      </div>
+    </div>
     <div id="feedback" role="status">Starting the local Python runtime…</div>
     <table hidden><thead><tr><th>Path</th><th>JustYAML</th><th>PyYAML</th></tr></thead><tbody id="changes"></tbody></table>
   </section>
@@ -92,12 +97,13 @@
 <dialog id="guide"><form method="dialog"><button aria-label="Close">×</button></form>
   <h2>Reading the comparison</h2>
   <p>Pick an example or paste YAML into the editor. Use <strong>Run</strong> or <kbd>Ctrl + Enter</kbd> after editing.</p>
-  <p><strong>Open file</strong> reads YAML from your device. Downloads preserve the encoding and line endings of opened files when you apply or undo quotes. Manual typing or pasting switches the download to UTF-8 with LF line endings.</p>
+  <p>Drop a <code>.yaml</code> or <code>.yml</code> file onto the editor or choose <strong>Open file</strong>. Files can be up to 256 KiB. Downloads preserve the encoding and line endings of opened files when you apply or undo quotes. Manual typing or pasting switches the download to UTF-8 with LF line endings.</p>
   <p>JustYAML applies the YAML 1.2 Core schema. PyYAML’s SafeLoader also treats values such as <code>NO</code>, <code>on</code> and <code>yes</code> as booleans.</p>
   <p>Click the word below the editor to select it in the source. The arrows or <kbd>F8</kbd> and <kbd>Shift + F8</kbd> move between findings. Use <strong>Go to error</strong> to locate a JustYAML error.</p>
   <p>Use <strong>Preview quotes</strong> to protect strings that YAML 1.1 can read as booleans. This includes mapping keys and single letters such as <code>y</code> and <code>n</code>, even when these two parsers agree. You can undo the change until your next edit.</p>
   <p>The JSON view converts mapping keys to strings and dates to text. Multiple documents appear as a list. The event stream shows tags, anchors, aliases and scalar styles before type resolution.</p>
-  <p>The playground limits input to 65,536 characters and bounds result size. Inputs stay in this tab and disappear on reload.</p>
+  <p>Select a path in the differences table to inspect both values. Copy the displayed differences as Markdown or JSON. The report includes up to 100 rows and flags shortened values. The download icons save the JustYAML JSON or events from the current run.</p>
+  <p>The playground limits input to 65,536 UTF-16 code units and bounds result size. Inputs stay in this tab and disappear on reload.</p>
 </dialog>
 <dialog id="quote-dialog" aria-labelledby="quote-title" aria-describedby="quote-detail">
   <h2 id="quote-title">Quote ambiguous strings</h2>
@@ -107,6 +113,19 @@
     <button id="cancel-quote" class="flat" autofocus>Cancel</button>
     <button id="apply-quote" class="primary">Apply quotes</button>
   </div>
+</dialog>
+<dialog id="difference" aria-labelledby="difference-title">
+  <form method="dialog"><button aria-label="Close">×</button></form>
+  <h2 id="difference-title">Difference</h2>
+  <pre id="difference-path"></pre>
+  <h3>JustYAML <span id="left-type"></span></h3><pre id="left-cell"></pre>
+  <h3>PyYAML <span id="right-type"></span></h3><pre id="right-cell"></pre>
+</dialog>
+<dialog id="copy-manually" aria-labelledby="copy-title">
+  <form method="dialog"><button aria-label="Close">×</button></form>
+  <h2 id="copy-title">Copy report</h2>
+  <p>Clipboard access is unavailable. Select the report and use your copy shortcut.</p>
+  <pre tabindex="0" id="copy-report"></pre>
 </dialog>
 <dialog id="notices"><form method="dialog"><button aria-label="Close">×</button></form><h2>Licenses</h2><pre><!-- LICENSES --></pre></dialog>
 <div id="toast" role="status" hidden></div>

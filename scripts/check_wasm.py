@@ -160,12 +160,15 @@ def main():
             "request",
             lambda r: unexpected.append(r.url) if r.url.startswith(("http:", "https:")) else None,
         )
+        page.on("pageerror", lambda error: unexpected.append(str(error)))
+        page.on("console", lambda msg: unexpected.append(msg.text) if msg.type == "error" else None)
+        page.on("websocket", lambda socket: unexpected.append(socket.url))
         assert page.evaluate("!navigator.onLine")
         args = {"source": source, "worker": worker, "program": CHECK, "data": payload()}
         result = page.evaluate(RUN, args)
         browser.close()
         assert not unexpected, unexpected
-        print("Pyodide offline external=0", result)
+        print("Pyodide offline external=0 errors=0", result)
         print(f"browser_package_sha256={digest}")
 
 

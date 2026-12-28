@@ -10,7 +10,6 @@ import gc
 import json
 import os
 import platform
-import pstats
 import re
 import statistics
 import subprocess
@@ -23,6 +22,20 @@ from xml.etree import ElementTree
 PROGRAM = Path(__file__).resolve()
 BENCHMARKS = ("oracle/bench.py", "scripts/bench_workflows.py", "scripts/bench_documents.py")
 REPEATS = 200
+
+
+def profile_counts(profiler):
+    # Dataclass constructors can have identical (<string>, 2, __init__) keys.
+    # pstats.Stats may overwrite one, so count the raw code objects first.
+    counts = Counter()
+    for entry in profiler.getstats():
+        code = entry.code
+        if isinstance(code, str):
+            key = ("~", 0, code)
+        else:
+            key = (Path(code.co_filename).name, code.co_firstlineno, code.co_name)
+        counts[key] += entry.callcount
+    return counts
 
 
 def profile():
@@ -40,8 +53,7 @@ def profile():
     with profiler:
         for _ in range(REPEATS):
             justyaml.load(text)
-    stats = pstats.Stats(profiler)
-    top = sorted(stats.stats.items(), key=lambda item: -item[1][1])[:30]
+    counts = profile_counts(profiler)
     gc.collect()
     tracemalloc.start()
     value = justyaml.load(text)
@@ -49,10 +61,10 @@ def profile():
     tracemalloc.stop()
     assert value == expected
     return {
-        "calls": stats.total_calls,
+        "calls": sum(counts.values()),
         "repeats": REPEATS,
         "load_peak_bytes": peak,
-        "hotspots": [[Path(file).name, row, name, values[1]] for (file, row, name), values in top],
+        "hotspots": [[*key, calls] for key, calls in counts.most_common(30)],
     }
 
 
@@ -141,7 +153,8 @@ def collect(roots):
             records[name]["rounds"].append(measure(roots[name]))
     for record in records.values():
         rounds = record["rounds"]
-        assert all(row["digests"] == rounds[0]["digests"] for row in rounds)
+        expected = records["after"]["rounds"][0]["digests"]
+        assert all(row["digests"] == expected for row in rounds), "Workflow output changed"
         record["median_ms"] = {
             k: statistics.median(row["ms"][k] for row in rounds) for k in rounds[0]["ms"]
         }

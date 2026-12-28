@@ -103,7 +103,11 @@ def cell(value):
     if value is MISSING:
         return None
     text = json.dumps(value, ensure_ascii=False)
-    return [text if len(text) <= 120 else text[:120] + "…", kind(value)]
+    if len(text) <= 120:
+        return [text, kind(value)]
+    # Keep the table small. The detail dialog and export can show a longer
+    # representation while retaining a fixed upper bound per row.
+    return [text[:120] + "…", kind(value), text[:4096], len(text) > 4096]
 
 
 def leaves(value, path=()):

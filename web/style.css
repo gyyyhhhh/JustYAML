@@ -82,13 +82,29 @@ textarea::selection{background:rgba(44,151,114,.32)}
 .engine{padding:0 10px 0 18px;background:#f7f9f7;border-bottom:1px solid #e5eae6;gap:9px;height:44px}
 .engine span{font:12px var(--mono);color:var(--muted)}
 .engine button{margin-left:auto}
+.engine button+button{margin-left:-6px}
+.engine button:disabled,.report-actions button:disabled{cursor:default;opacity:.48}
 .pair pre,#events{height:300px;overflow:auto;padding:13px 18px;white-space:pre}
 .pair pre.error{color:#9d3528;white-space:pre-wrap;overflow-wrap:anywhere}
 .key{color:#294d7c}
 .str{color:#08704b}
 .num{color:#994c1b}
 .bool{color:#8e3c38}
-.comment{color:#798780;font-style:italic}
+.comment{color:#62746b;font-style:italic}
+.anchor,.alias{color:#793994}
+.tag{color:#904709}
+.doc,.block-head{color:#0d5c84;background:#eaf4fc;border-radius:3px}
+#drop-zone{position:relative}
+#drop-zone.dragging:after{content:"Drop one YAML file";position:absolute;inset:6px;display:grid;place-items:center;pointer-events:none;background:#f2fcf7f5;border:2px dashed #50937c;border-radius:7px;color:var(--accent);font-weight:650}
+.report-actions{display:flex;gap:3px;border:1px solid var(--line);border-radius:6px;margin-left:9px}
+.report-actions button{font-size:12px;padding:5px 9px;gap:5px;color:var(--accent)}
+.report-actions button+button{border-left:1px solid var(--line);border-radius:0 5px 5px 0}
+.report-actions svg{width:14px;height:14px}
+.path-link{font:inherit;max-width:100%;overflow-wrap:anywhere;white-space:normal;color:#225e56;display:block;text-align:left;padding:0;text-decoration:underline;text-decoration-color:#a2c0b6;text-underline-offset:3px}
+#difference pre,#copy-report{margin-top:8px;max-height:28vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 12px;background:var(--wash);border-radius:5px;font:13px/1.6 var(--mono)}
+#difference h3{margin-top:16px}
+#difference h3 span{font-weight:400;color:var(--muted);font-size:12px;margin-left:4px}
+#difference-path{color:var(--accent)}
 .mark{background:#fff2cf;border-radius:3px;box-shadow:0 0 0 2px #fff2cf}
 .review{margin-top:16px}
 .review .bar{padding-right:18px}
@@ -164,7 +180,12 @@ dialog p+p{margin-top:12px}
   .layer pre,textarea{padding-left:10px}
   #lines{width:34px;padding-right:9px}
   .pair pre,#events{padding:10px 8px;font-size:12px;line-height:20px;white-space:pre-wrap;overflow-wrap:anywhere;height:226px}
-  .engine{height:39px;padding:0 5px 0 10px}
+  .engine{height:39px;padding:0 4px 0 9px;gap:3px}
+  .engine button+button{margin-left:0}
+  .engine .icon{padding:5px}
+  .review .bar{padding-right:8px}
+  .report-actions{margin-left:0;gap:0}
+  .report-actions button{padding:5px 7px;gap:4px}
   h3{font-size:13px}td small{display:block;margin-left:0}
   th:first-child{width:36%}td{font-size:12px}
 }
@@ -175,3 +196,15 @@ dialog p+p{margin-top:12px}
   .input .icon{padding:6px}
 }
 @media(forced-colors:active){textarea{color:CanvasText;-webkit-text-fill-color:CanvasText}#paint{visibility:hidden}}
+
+@media(max-width:370px){
+  .report-actions button{padding:6px;font-size:11px}
+  .report-actions svg,.review h2 svg{display:none}
+  .engine .icon{padding:4px}
+  .engine .icon svg{width:15px}
+}
+@media(min-width:821px) and (max-width:1000px){
+  .engine{gap:4px;padding-right:5px}
+  .engine button+button{margin-left:-2px}
+  .engine .icon{padding:5px}
+}

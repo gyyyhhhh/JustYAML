@@ -24,6 +24,9 @@ const statusEl = get("status");
 const dialog = get("quote-dialog");
 const inspector = get("inspector");
 let issues = [], issueIndex = 0;
+let result = null;
+let fileRead = 0;
+const reportButtons = [get("copy-markdown"), get("copy-json")];
 
 function notify(message) {
   const toast = get("toast");
@@ -37,6 +40,7 @@ function state(name, message) {
   statusEl.textContent = message;
   running.disabled = name === "running" || name === "loading";
   get("open-file").disabled = name !== "ready";
+  if (name !== "ready") setExports(false);
 }
 function fail(message) {
   clearTimeout(timer);
@@ -117,6 +121,7 @@ function run(inputFile = file) {
 function markDirty() {
   const changed = last !== null && source.value !== last;
   const current = !changed && statusEl.dataset.state === "ready";
+  setExports(current);
   get("preview").hidden = !current || !quote;
   get("undo").hidden = !current || !undo;
   inspector.hidden = !current || !issues.length;
@@ -133,30 +138,123 @@ function token(value, css) {
   span.className = css;
   return span;
 }
-const pattern = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|#[^\n]*|[A-Za-z_][\w.-]*|-?\b\d[\w.+-]*/g;
-function colorize(container, text, highlight = new Set()) {
+// The editor is an overlay. Keep every code unit, including tabs and BOMs.
+function painter(container, text) {
   const parts = document.createDocumentFragment();
   let offset = 0;
-  let scalarIndex = 0;
-  if (text.length > 24000) {
-    container.textContent = text;
+  return {
+    span(start, end, css) {
+      if (start > offset) parts.append(text.slice(offset, start));
+      parts.append(token(text.slice(start, end), css));
+      offset = end;
+    },
+    finish() {
+      parts.append(text.slice(offset));
+      container.replaceChildren(parts);
+    }
+  };
+}
+
+const jsonTokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
+function colorJSON(container, text, marked) {
+  const renderer = painter(container, text);
+  let index = 0;
+  for (const {index: start, 0: word} of text.matchAll(jsonTokens)) {
+    const end = start + word.length;
+    const key = text[end] === ":";
+    let css = key ? "key" : word[0] === '"' ? "str" : /^[-\d]/.test(word) ? "num" : "bool";
+    // Python's JSON encoder visits scalar values in this order, skipping keys.
+    if (!key && marked.has(index++)) css += " mark";
+    renderer.span(start, end, css);
+  }
+  renderer.finish();
+}
+
+function yamlWord(word, key) {
+  if (word[0] === "&") return "anchor";
+  if (word[0] === "*") return "alias";
+  if (word[0] === "!") return "tag";
+  if (key) return "key";
+  if (/^(?:true|false|null|~)$/i.test(word)) return "bool";
+  if (/^(?:0x[\da-fA-F]+|0o[0-7]+|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[-+]?\.(?:inf|nan))$/i.test(word)) return "num";
+  return "str";
+}
+
+function quotedEnd(line, at, state) {
+  if (!state.quote) state.quote = line[at++];
+  while (at < line.length) {
+    const c = line[at++];
+    if (c === "\\" && state.quote === '"') {
+      if (at < line.length) at++;
+    } else if (c === state.quote) {
+      if (c === "'" && line[at] === "'") at++;
+      else { state.quote = ""; break; }
+    }
+  }
+  return at;
+}
+
+function yamlLine(line, base, state, renderer) {
+  let i = Number(line.startsWith("\uFEFF"));
+  const marker = !state.quote && /^(?:---|\.\.\.)(?=[ \t]|$)/.test(line.slice(i));
+  const indent = line.match(/^ */)[0].length;
+  if (state.block !== null && !marker && (line.trim() === "" || indent > state.block)) {
+    if (line.length) renderer.span(base, base + line.length, "str");
     return;
   }
-  for (const match of text.matchAll(pattern)) {
-    const i = match.index, word = match[0];
-    parts.append(text.slice(offset, i));
-    offset = i + word.length;
-    let css = "str";
-    if (word[0] === "#") css = "comment";
-    else if (text[offset] === ":") css = "key";
-    else if (/^(true|false|null)$/i.test(word)) css = "bool";
-    else if (/^-?[0-9]/.test(word)) css = "num";
-    if (css !== "key" && highlight.has(scalarIndex++)) css += " mark";
-    parts.append(token(word, css));
+  state.block = null;
+  if (marker) {
+    renderer.span(base + i, base + i + 3, "doc");
+    i += 3;
   }
-  parts.append(text.slice(offset));
-  container.replaceChildren(parts);
+  while (i < line.length) {
+    const start = i, c = line[i];
+    if (state.quote || c === '"' || c === "'") {
+      i = quotedEnd(line, i, state);
+      renderer.span(base + start, base + i, line[i] === ":" ? "key" : "str");
+      continue;
+    }
+    if (c === "#" && (!i || /[ \t\uFEFF]/.test(line[i - 1]))) {
+      renderer.span(base + i, base + line.length, "comment");
+      break;
+    }
+    if (" \t[]{},:".includes(c) || ("-?".includes(c) && /[ \t]/.test(line[i + 1]))) {
+      i++;
+      continue;
+    }
+    const verbatim = line.startsWith("!<", i) ? line.indexOf(">", i + 2) : -1;
+    if (verbatim !== -1) i = verbatim + 1;
+    else {
+      while (i < line.length && !" \t[]{},".includes(line[i])) {
+        if (line[i] === ":" && (i + 1 === line.length || " \t[]{},".includes(line[i + 1]))) break;
+        i++;
+      }
+    }
+    const word = line.slice(start, i);
+    let after = i;
+    while (line[after] === " " || line[after] === "\t") after++;
+    let css = yamlWord(word, line[after] === ":");
+    if (/^[|>](?:[+-][1-9]?|[1-9][+-]?)?$/.test(word) && (after === line.length || line[after] === "#")) {
+      css = "block-head";
+      const prefix = line.slice(0, start);
+      state.block = prefix.trim() === "" ? indent - 1 : indent;
+      if (prefix.includes(":")) state.block = prefix.match(/^ *(?:- +)*/)[0].length;
+    }
+    renderer.span(base + start, base + i, css);
+  }
 }
+
+function colorYAML(container, text) {
+  const renderer = painter(container, text);
+  const state = {quote: "", block: null};
+  let base = 0;
+  for (const line of text.split("\n")) {
+    yamlLine(line, base, state, renderer);
+    base += line.length + 1;
+  }
+  renderer.finish();
+}
+
 function syncScroll() {
   get("lines").scrollTop = get("paint").scrollTop = source.scrollTop;
   get("paint").scrollLeft = source.scrollLeft;
@@ -219,12 +317,12 @@ function goToIssue(delta) {
 function paint() {
   revision++;
   const text = source.value;
-  colorize(get("paint"), text + "\n");
+  colorYAML(get("paint"), text + "\n");
   const count = text.split("\n").length;
   get("lines").textContent = Array.from({length: count}, (_, i) => i + 1).join("\n") + "\n";
   const size = get("size");
   size.textContent = file
-    ? file.codec.toUpperCase() + " · " + atob(file.encoded).length + " bytes"
+    ? file.codec.toUpperCase() + " · " + file.bytes + " bytes"
     : new TextEncoder().encode(text).length + " bytes";
   size.title = file ? file.name : "UTF-8 · LF";
   markDirty();
@@ -245,7 +343,13 @@ function showChanges(rows, total, invalid) {
   get("summary").textContent = total > rows.length ? "Showing the first " + rows.length : "";
   for (const [path, a, b] of rows) {
     const row = changes.insertRow();
-    row.insertCell().textContent = path;
+    const pathButton = document.createElement("button");
+    pathButton.textContent = path;
+    pathButton.className = "path-link";
+    pathButton.setAttribute("aria-haspopup", "dialog");
+    pathButton.title = "Inspect this difference";
+    pathButton.onclick = () => showDetail(path, a, b);
+    row.insertCell().append(pathButton);
     for (const value of [a,b]) {
       const cell = row.insertCell();
       if (value === null) { cell.textContent = "Missing"; continue; }
@@ -258,6 +362,7 @@ function showChanges(rows, total, invalid) {
   }
 }
 function output(data) {
+  result = data;
   quote = data.quote;
   issues = data.errorPosition ? [data.errorPosition] : data.findings || [];
   issueIndex = 0;
@@ -267,7 +372,7 @@ function output(data) {
     const view = get(id);
     view.classList.toggle("error", Boolean(err));
     if (err) view.textContent = err;
-    else colorize(view, data[id], new Set(data[id + "Marks"]));
+    else colorJSON(view, data[id], new Set(data[id + "Marks"]));
     view.scrollTop = view.scrollLeft = 0;
   }
   get("events").textContent = data.events;
@@ -295,21 +400,81 @@ for (const name of Object.keys(snippets)) {
   button.onclick = () => example(name);
   get("examples").append(button);
 }
-for (const button of document.querySelectorAll("[data-copy]")) {
-  button.onclick = async () => {
-    const content = get(button.dataset.copy);
-    try {
-      await navigator.clipboard.writeText(content.textContent);
-      notify("Copied to clipboard");
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(content);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      notify("Text selected. Use your copy shortcut.");
+function setExports(current) {
+  const available = current && result;
+  get("download-json").disabled = !available || Boolean(result.leftError);
+  get("download-events").disabled = !available || !result.events.startsWith("+STR");
+  for (const button of reportButtons) {
+    button.disabled = !available || Boolean(result.leftError || result.rightError);
+  }
+}
+
+function describeCell(cell) {
+  if (cell === null) return {type: "missing", text: "Missing", shortened: false};
+  return {type: cell[1], text: cell[2] ?? cell[0], shortened: Boolean(cell[3])};
+}
+
+function showDetail(path, left, right) {
+  get("difference-path").textContent = path;
+  for (const [side, cell] of [["left", left], ["right", right]]) {
+    const {type, text, shortened} = describeCell(cell);
+    get(side + "-type").textContent = type + (shortened ? " · first 4,096 characters" : "");
+    get(side + "-cell").textContent = text + (shortened ? "…" : "");
+  }
+  get("difference").showModal();
+}
+
+// Keep the Python-encoded spelling in both reports, including large integers.
+function reportData() {
+  const differences = result.rows.map(([path, left, right]) => ({
+    path, justyaml: describeCell(left), pyyaml: describeCell(right)
+  }));
+  return {total: result.count, shown: differences.length, differences};
+}
+
+function markdownCode(text) {
+  // Escape inline Markdown and table separators as well as HTML.
+  const escaped = text.replace(/[&<>|\x60\n\r\t\\[\]*_~!]/g, ch => "&#" + ch.charCodeAt(0) + ";");
+  return "<code>" + escaped + "</code>";
+}
+
+function markdownReport(data) {
+  const lines = ["## JustYAML comparison", "", "Showing " + data.shown + " of " + data.total +
+    " differences.", "", "| Path | JustYAML | PyYAML |", "| --- | --- | --- |"];
+  const cell = item => markdownCode(item.text) + " (" + item.type + (item.shortened ? ", shortened" : "") + ")";
+  for (const row of data.differences) {
+    lines.push("| " + markdownCode(row.path) + " | " + cell(row.justyaml) + " | " + cell(row.pyyaml) + " |");
+  }
+  return lines.join("\n") + "\n";
+}
+
+async function copyText(text, content) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify("Copied to clipboard");
+  } catch {
+    if (!content) {
+      content = get("copy-report");
+      content.textContent = text;
+      get("copy-manually").showModal();
+      content.focus();
     }
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    notify("Text selected. Use your copy shortcut.");
+  }
+}
+for (const button of document.querySelectorAll("[data-copy]")) {
+  button.onclick = () => {
+    const content = get(button.dataset.copy);
+    copyText(content.textContent, content);
   };
 }
+get("copy-markdown").onclick = () => copyText(markdownReport(reportData()));
+get("copy-json").onclick = () => copyText(JSON.stringify(reportData(), null, 2));
+
 function previewQuotes() {
   if (!quote || source.value !== last) return;
   const patch = get("patch");
@@ -360,7 +525,7 @@ get("apply-quote").onclick = () => {
   dialog.close();
   if (!quote || source.value !== last) return;
   undo = {text: last, file};
-  if (file) file = {...file, encoded: quote.encoded};
+  if (file) file = {...file, encoded: quote.encoded, bytes: atob(quote.encoded).length};
   replaceSource(quote.text);
 };
 get("undo").onclick = () => {
@@ -394,28 +559,67 @@ get("licenses").onclick = () => get("notices").showModal();
 get("show-values").onclick = () => showEvents(false);
 get("show-events").onclick = () => showEvents(true);
 get("open-file").onclick = () => get("file-input").click();
-get("file-input").onchange = event => {
-  const selected = event.target.files[0];
-  event.target.value = "";
-  if (!selected) return;
+function openFile(selected) {
+  if (!selected || get("open-file").disabled) return;
   if (selected.size > 262144) return notify("Choose a file no larger than 256 KiB.");
   const before = revision;
+  const ticket = ++fileRead;
   const reader = new FileReader();
   reader.onload = () => {
-    if (revision !== before || running.disabled) return;
-    run({name: selected.name, encoded: reader.result.split(",")[1]});
+    if (ticket !== fileRead || revision !== before || running.disabled) return;
+    run({name: selected.name, bytes: selected.size, encoded: reader.result.split(",")[1]});
   };
   reader.onerror = () => notify("Could not read the selected file.");
   reader.readAsDataURL(selected);
+}
+
+get("file-input").onchange = event => {
+  const selected = event.target.files[0];
+  event.target.value = "";
+  openFile(selected);
 };
-get("download-yaml").onclick = () => {
+
+const dropZone = get("drop-zone");
+function fileDrag(event) {
+  return Array.from(event.dataTransfer.types).includes("Files");
+}
+document.addEventListener("dragover", event => {
+  if (!fileDrag(event)) return;
+  event.preventDefault();
+  const inside = dropZone.contains(event.target) && !get("open-file").disabled;
+  event.dataTransfer.dropEffect = inside ? "copy" : "none";
+  dropZone.classList.toggle("dragging", inside);
+});
+dropZone.addEventListener("dragleave", event => {
+  if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove("dragging");
+});
+document.addEventListener("drop", event => {
+  dropZone.classList.remove("dragging");
+  if (!fileDrag(event)) return;
+  event.preventDefault();
+  if (!dropZone.contains(event.target)) return;
+  const files = event.dataTransfer.files;
+  if (files.length !== 1 || !/\.ya?ml$/i.test(files[0].name)) {
+    return notify("Drop one .yml or .yaml file.");
+  }
+  openFile(files[0]);
+});
+
+function download(content, suffix, type) {
   const link = document.createElement("a");
-  const content = file ? Uint8Array.from(atob(file.encoded), ch => ch.charCodeAt(0)) : source.value;
-  link.href = URL.createObjectURL(new Blob([content], {type:"text/yaml"}));
-  link.download = file ? file.name.replace(/\.ya?ml$/i, "") + ".copy.yaml" : "example.yaml";
+  link.href = URL.createObjectURL(new Blob([content], {type}));
+  const base = file ? file.name.replace(/\.ya?ml$/i, "") : "example";
+  link.download = base + suffix;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+get("download-yaml").onclick = () => {
+  const content = file ? Uint8Array.from(atob(file.encoded), ch => ch.charCodeAt(0)) : source.value;
+  download(content, file ? ".copy.yaml" : ".yaml", "text/yaml");
 };
+get("download-json").onclick = () => download(result.justyaml + "\n", ".json", "application/json");
+get("download-events").onclick = () => download(result.events + "\n", ".events.txt", "text/plain");
 running.onclick = () => run();
 example(active);
 start();

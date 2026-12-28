@@ -22,9 +22,8 @@ MARKER = 'updated: 雪 # "quoted"'
 
 def paths(node, value, path=()):
     """Pair source nodes with typed paths, without traversing alias references."""
-    if node.kind == "scalar":
-        if not node.tag and not node.anchor:
-            yield path, node
+    if node.kind == "scalar" and not node.tag and not node.anchor:
+        yield path, node
     elif node.kind == "seq":
         for i, child in enumerate(node.children):
             yield from paths(child, value[i], path + (i,))
