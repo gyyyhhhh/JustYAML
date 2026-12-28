@@ -1,0 +1,249 @@
+"""Lexical operations shared by the flow and indentation grammars."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import NoReturn
+from urllib.parse import unquote
+
+from .model import LimitError, Node, YAMLError
+
+SPACE = " \t"
+BREAK = " \t\n\0"
+FLOW = "[]{},"
+PREFIX = "tag:yaml.org,2002:"
+ESCAPES = dict(zip("0abtnvfre \"\\/N_LP\t", "\0\a\b\t\n\v\f\r\x1b \"\\/\x85\xa0\u2028\u2029\t"))
+INVALID = re.compile(r"[^\t\n\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+ANCHOR = re.compile(r"[^ \t\n\[\]{},]+")
+HEX = re.compile(r"[0-9A-Fa-f]+")
+BAD_PERCENT = re.compile(r"%(?![0-9a-fA-F]{2})")
+MAX_DEPTH = 100
+MAX_SIZE = 16 * 1024 * 1024
+
+
+def decode(data: str | bytes) -> str:
+    if len(data) > MAX_SIZE:
+        raise LimitError("Input size limit exceeded")
+    if isinstance(data, bytes):
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise YAMLError("Input is not UTF-8") from exc
+    return data
+
+
+@dataclass(slots=True)
+class Properties:
+    anchor: str = ""
+    tag: str = ""
+
+    def any(self) -> bool:
+        return bool(self.anchor or self.tag)
+
+
+class Scanner:
+    def __init__(self, source: str) -> None:
+        self.text = source.replace("\r\n", "\n").replace("\r", "\n")
+        bad = INVALID.search(self.text)
+        if bad:
+            raise YAMLError("Non-printable character", self.text, bad.start())
+        self.i = int(self.text.startswith("\ufeff"))
+        self.tags: dict[str, str] = {}
+        self.remaining = 200_000
+
+    def error(self, reason: str) -> NoReturn:
+        raise YAMLError(reason, self.text, self.i)
+
+    def count(self, depth: int) -> None:
+        self.remaining -= 1
+        if depth > MAX_DEPTH or self.remaining < 0:
+            raise LimitError("Syntax tree limit exceeded", self.text, self.i)
+
+    def peek(self, delta: int = 0) -> str:
+        pos = self.i + delta
+        return self.text[pos] if pos < len(self.text) else "\0"
+
+    def line_start(self) -> int:
+        start = self.text.rfind("\n", 0, self.i) + 1
+        return start + int(self.text.startswith("\ufeff", start))
+
+    def column(self) -> int:
+        return self.i - self.line_start()
+
+    def line_end(self) -> int:
+        end = self.text.find("\n", self.i)
+        return len(self.text) if end < 0 else end
+
+    def marker(self, token: str) -> bool:
+        return self.text.startswith(token, self.i) and self.column() == 0 and self.peek(3) in BREAK
+
+    def boundary(self) -> bool:
+        return self.peek() == "\0" or self.marker("---") or self.marker("...")
+
+    def indicator(self, c: str, flow: bool = False) -> bool:
+        return self.peek() == c and self.peek(1) in (BREAK + FLOW if flow else BREAK)
+
+    def spaces(self) -> None:
+        while self.peek() in SPACE:
+            self.i += 1
+
+    def trivia(self) -> None:
+        """Consume separation spaces, blank lines and comments."""
+        while True:
+            self.spaces()
+            if self.peek() == "#":
+                self.i = self.line_end()
+            if self.peek() != "\n":
+                return
+            self.i += 1
+
+    def end_line(self) -> None:
+        if self.peek() not in BREAK:
+            self.error("Missing separation after token")
+        self.spaces()
+        if self.peek() not in "\0\n#":
+            self.error("Unexpected trailing content")
+        self.trivia()
+
+    def indented(self, parent: int) -> bool:
+        return self.text.startswith(" " * (parent + 1), self.line_start())
+
+    def name(self) -> str:
+        self.i += 1
+        match = ANCHOR.match(self.text, self.i)
+        if not match:
+            self.error("Missing anchor name")
+        self.i = match.end()
+        return match.group()
+
+    def uri(self, value: str) -> str:
+        if BAD_PERCENT.search(value):
+            self.error("Invalid percent escape in tag")
+        try:
+            return unquote(value, errors="strict")
+        except UnicodeDecodeError:
+            self.error("Invalid UTF-8 in tag")
+
+    def tag(self) -> str:
+        start = self.i
+        self.i += 1
+        if self.peek() == "<":
+            self.i += 1
+            stop = self.text.find(">", self.i, self.line_end())
+            value = self.text[self.i:stop]
+            if stop < 0 or not value or any(c in SPACE for c in value):
+                self.error("Invalid verbatim tag")
+            self.i = stop + 1
+            return self.uri(value)
+        while self.peek() not in BREAK + FLOW:
+            self.i += 1
+        name = self.text[start:self.i]
+        if name == "!":
+            return name
+        split = name.find("!", 1) + 1 or 1
+        handle, suffix = name[:split], name[split:]
+        if handle not in self.tags or not suffix or "!" in suffix:
+            self.error("Invalid or unknown tag handle")
+        return self.tags[handle] + self.uri(suffix)
+
+    def property(self, props: Properties) -> None:
+        if self.peek() == "&":
+            if props.anchor:
+                self.error("Multiple anchors on one node")
+            props.anchor = self.name()
+        else:
+            if props.tag:
+                self.error("Multiple tags on one node")
+            props.tag = self.tag()
+
+    def escape(self) -> str:
+        code = self.peek()
+        self.i += 1
+        if code in ESCAPES:
+            return ESCAPES[code]
+        if code not in "xuU":
+            self.error("Unknown escape sequence")
+        width = {"x": 2, "u": 4, "U": 8}[code]
+        digits = self.text[self.i:self.i + width]
+        if len(digits) != width or not HEX.fullmatch(digits):
+            self.error("Expected hexadecimal escape")
+        value = int(digits, 16)
+        if value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+            self.error("Invalid Unicode scalar")
+        self.i += width
+        return chr(value)
+
+    def fold(self, parent: int, escaped: bool = False) -> str:
+        n = 0
+        while self.peek() == "\n":
+            self.i += 1
+            self.spaces()
+            n += 1
+        if self.boundary() or not self.indented(parent):
+            self.error("Expected indented continuation")
+        if n == 1 and not escaped:
+            return " "
+        return "\n" * (n - 1)
+
+    def quoted(self, parent: int) -> Node:
+        start = self.i
+        quote = self.peek()
+        self.i += 1
+        parts = []
+        while True:
+            c = self.peek()
+            if c == "\0":
+                self.error("Unclosed quoted scalar")
+            if c == quote:
+                self.i += 1
+                if quote != "'" or self.peek() != "'":
+                    break
+            elif c == "\\" and quote == '"':
+                self.i += 1
+                parts.append(self.fold(parent, True) if self.peek() == "\n" else self.escape())
+                continue
+            elif c in SPACE:
+                pos = self.i
+                self.spaces()
+                if self.peek() != "\n":
+                    parts.append(self.text[pos:self.i])
+                continue
+            elif c == "\n":
+                parts.append(self.fold(parent))
+                continue
+            parts.append(c)
+            self.i += 1
+        return Node("scalar", start, self.i, "".join(parts), quote)
+
+    def plain(self, parent: int, flow: bool) -> Node:
+        start = self.i
+        if self.peek() in ",[]{}#&*!|>'\"%@\x60" or self.indicator("-", flow):
+            self.error("Illegal start of plain scalar")
+        parts: list[str] = []
+        while True:
+            line = self.i
+            while True:
+                c = self.peek()
+                if c in "\n\0" or (flow and c in FLOW) or self.indicator(":", flow):
+                    break
+                if c == "#" and self.text[self.i - 1] in SPACE:
+                    break
+                self.i += 1
+            content = self.text[line:self.i].rstrip(SPACE)
+            if not content:
+                self.error("Expected scalar")
+            parts.append(content)
+            end = line + len(content)
+            if self.peek() != "\n":
+                break
+            count = 0
+            while self.peek() == "\n":
+                self.i += 1
+                self.spaces()
+                count += 1
+            if (self.boundary() or not self.indented(parent) or self.peek() == "#"
+                    or (flow and self.peek() in FLOW) or self.indicator(":", flow)):
+                break
+            parts.append(" " if count == 1 else "\n" * (count - 1))
+        self.i = end
+        return Node("scalar", start, end, "".join(parts), ":")
