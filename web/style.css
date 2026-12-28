@@ -149,8 +149,10 @@ dialog p+p{margin-top:12px}
   h3{font-size:13px}td small{display:block;margin-left:0}
   th:first-child{width:36%}td{font-size:12px}
 }
-@media(max-width:355px){
+@media(max-width:355px),(min-width:821px) and (max-width:1000px){
   .input .bar{padding:0 5px 0 8px;gap:1px}
+  .input h2 svg{display:none}
+  .edit-action{padding:6px 7px}
   .input .icon{padding:6px}
 }
 @media(forced-colors:active){textarea{color:CanvasText;-webkit-text-fill-color:CanvasText}#paint{visibility:hidden}}

@@ -8,6 +8,45 @@ with a built wheel, install it with the following command.
 python -m pip install --no-deps dist/justyaml-0.1.0-py3-none-any.whl
 ```
 
+## Check a workflow for YAML 1.1 boolean words
+
+An unquoted `on` key can become the boolean `true` when an older loader reads
+a GitHub Actions workflow. The first command reports ambiguous keys and
+values with one-based line and column numbers. The second writes a quoted
+copy to standard output. Both commands accept a path or read standard input
+when the path is omitted.
+
+```sh
+python -m justyaml workflow.yml
+python -m justyaml --quote workflow.yml > quoted.yml
+```
+
+Use a different output path. Shell redirection can truncate a file before
+the program reads it. The command reads and writes bytes. For byte-exact
+edits in a shell that converts redirected output to text, use the Python API.
+The audit exits with 1 for findings and 0 for a clean stream. Successful
+quoting exits with 0. Both modes validate the stream with the default loader
+and exit with 2 for input errors.
+
+```python
+import justyaml as yaml
+
+original = b"on: [push, pull_request]  # triggers\r\nenv: {COUNTRY: NO}\r\n"
+stream = yaml.parse(original)
+assert stream.quote_legacy_booleans() == 2
+assert stream.render() == b'"on": [push, pull_request]  # triggers\r\nenv: {COUNTRY: "NO"}\r\n'
+assert yaml.load(stream.render()) == yaml.load(original)
+assert stream.quote_legacy_booleans() == 0
+```
+
+This edit wraps the plain words reported by `audit` in double quotes across
+all documents. It leaves quoted strings, explicit tags, comments and block
+scalar text alone. An anchor is edited at its definition. All changes are
+validated together before they take effect. A stream with no matching words
+returns zero without further validation. This covers the legacy boolean
+spellings, including single-letter forms. It does not convert numbers, dates
+or merge keys. Review the edits if an older consumer expects booleans.
+
 ## Edit a configuration
 
 ```python
@@ -79,7 +118,8 @@ Integer input tokens are limited to 640 characters. Resolution defaults to
 `max_nodes=100_000` and `max_alias_depth=32`. Aliases share their target
 objects in memory and consume the target's logical weight each time they
 appear. Recursive references are rejected. Catch `LimitError` for resource
-limits or `YAMLError` for all library input errors.
+limits or `YAMLError` for all library input errors. The depth limit of 100 also
+applies to the expanded collection graph, including compound mapping keys.
 
 The parser holds source text and document trees in memory. For large batch
 jobs, measure a compiled loader against representative inputs and check the
@@ -99,7 +139,24 @@ documents to a list. It reports key collisions during JSON conversion. The
 event view shows JustYAML syntax before those conversions. Differences are
 computed in Python so JavaScript cannot round long integer identifiers.
 
+Select **Workflow** and **Preview quotes** to see the proposed line changes.
+**Apply quotes** updates the input and runs both parsers again. **Undo quotes**
+restores the original input until you edit it or change examples. The quote
+count refers to source words. One word can affect multiple paths through
+aliases, or produce no difference between the two displayed loaders.
+The browser text field normalizes line endings to LF. Downloads use UTF-8.
+
 The input field accepts 65,536 UTF-16 code units. The worker has a four-second
 comparison timeout and a separate startup timeout. The table shows up to 100
 differences. Large outputs switch to plain text. Download the input before
 reloading to keep your edits.
+
+## Verify actual changes
+
+After the fixture step, run `python scripts/check_edits.py` to check the quote
+operation and one deterministic value edit in each eligible file. Add
+`--all-values` to replace every direct, untagged, unanchored scalar value on
+its own copy. The check compares the untouched prefix and suffix as bytes,
+then reloads the result and compares the full stream against an independently
+updated Python object. A configuration with only comments or empty collections
+can be checked for quoting and unchanged rendering without a direct value edit.

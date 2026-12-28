@@ -8,6 +8,8 @@ from playwright.sync_api import Browser, Page, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 HTML = ROOT / "output" / "JustYAML.html"
+WIDTHS = (320, 355, 360, 375, 390, 430, 560, 768, 820, 821, 850, 900, 960, 1000)
+WIDTHS += (1024, 1190, 1280, 1440, 1920)
 
 
 def check_examples(page: Page) -> None:
@@ -144,6 +146,22 @@ def check_quotes(page: Page, width: int) -> None:
     expect(page.locator("#count")).to_have_text("3")
 
 
+def check_widths(page: Page, width: int, height: int) -> None:
+    # Check both sides of each breakpoint while the preview action is visible.
+    expect(page.locator("#preview")).to_be_visible()
+    for size in WIDTHS:
+        page.set_viewport_size({"width": size, "height": height})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), size
+        assert page.locator(".input .bar").evaluate(
+            """bar => {
+                const title = bar.querySelector("h2");
+                return bar.scrollWidth <= bar.clientWidth &&
+                    title.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(title).lineHeight));
+            }"""
+        ), size
+    page.set_viewport_size({"width": width, "height": height})
+
+
 def check_offline(browser: Browser, width: int, height: int) -> None:
     errors: list[str] = []
     page = browser.new_page(offline=True, viewport={"width": width, "height": height})
@@ -171,11 +189,12 @@ def check_offline(browser: Browser, width: int, height: int) -> None:
     check_examples(page)
     check_editor(page)
     check_quotes(page, width)
+    check_widths(page, width, height)
     page.close()
     assert not errors, errors
     print(
         f"Chromium {width}x{height} offline=ok examples=ok editor=ok dialogs=ok "
-        "layout=ok download=ok quotes=ok undo=ok limits=ok external=0 errors=0"
+        f"layout=ok widths={len(WIDTHS)} download=ok quotes=ok undo=ok limits=ok external=0 errors=0"
     )
 
 
