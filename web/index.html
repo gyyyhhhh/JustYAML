@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" href="data:,">
+  <title>JustYAML · Parser playground</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg aria-hidden="true" class="defs" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+  <symbol id="reset" viewBox="0 0 24 24"><path d="M4 5v5h5M4 10a8 8 0 1 1 1 7"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M4 16v4h16v-4M12 3v12m-5-5 5 5 5-5"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H5V3h1m8 0v6h5M8 13h7m-7 4h5"/></symbol>
+  <symbol id="diff" viewBox="0 0 24 24"><path d="M5 7h15l-4-4M19 17H4l4 4"/></symbol>
+</svg>
+<header><div class="wrap brandbar">
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="8" fill="#10614c"/><path d="m9 9 7 8v8M24 10l-8 8M23 20h5m-5 5h5" stroke="white" stroke-width="3" fill="none"/></svg>JustYAML</div>
+  <span class="slash">/</span><span class="section">Playground</span>
+  <div class="spacer"></div>
+  <span id="status" data-state="loading" role="status">Loading Python</span>
+  <button id="help" class="flat" aria-label="Open guide"><svg><use href="#book"/></svg><span class="wide">Guide</span></button>
+</div></header>
+<main class="wrap">
+  <div class="titlebar">
+    <h1>Compare YAML parsers</h1>
+    <p><svg><use href="#lock"/></svg>Runs locally in your browser</p>
+  </div>
+  <div class="toolbar">
+    <div id="examples" aria-label="Examples"></div>
+    <button id="run" class="primary" disabled><svg viewBox="0 0 16 16"><path d="M4 2v12l10-6z" fill="currentColor" stroke="none"/></svg>Run<kbd>Ctrl ↵</kbd></button>
+  </div>
+  <div class="bench">
+    <section class="panel input">
+      <div class="bar"><h2><svg><use href="#file"/></svg>YAML input</h2><div class="spacer"></div>
+        <button class="icon" id="restore" title="Reset example" aria-label="Reset example"><svg><use href="#reset"/></svg></button>
+        <button class="icon" id="download-yaml" title="Download source" aria-label="Download source"><svg><use href="#download"/></svg></button>
+      </div>
+      <div class="editor">
+        <pre id="lines" aria-hidden="true"></pre>
+        <div class="layer">
+          <pre id="paint" aria-hidden="true"></pre>
+          <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="YAML input" maxlength="65536"></textarea>
+        </div>
+      </div>
+      <div class="meta"><span id="cursor">Ln 1, Col 1</span><span id="size"></span></div>
+    </section>
+    <section class="panel output">
+      <div class="bar tabs">
+        <button id="show-values" aria-pressed="true">JSON output</button>
+        <button id="show-events" aria-pressed="false">Event stream</button>
+        <div class="spacer"></div><span id="doc-state" role="status"></span>
+      </div>
+      <div id="values" class="pair">
+        <section><div class="engine"><h3>JustYAML</h3><span>1.2 Core</span><button data-copy="justyaml" class="icon" title="Copy JustYAML output" aria-label="Copy JustYAML output"><svg><use href="#copy-icon"/></svg></button></div><pre id="justyaml" tabindex="0"></pre></section>
+        <section><div class="engine"><h3>PyYAML</h3><span>SafeLoader</span><button data-copy="pyyaml" class="icon" title="Copy PyYAML output" aria-label="Copy PyYAML output"><svg><use href="#copy-icon"/></svg></button></div><pre id="pyyaml" tabindex="0"></pre></section>
+      </div>
+      <div id="event-view" hidden>
+        <div class="engine"><h3>JustYAML</h3><span>Parser events</span><button data-copy="events" class="icon" title="Copy events" aria-label="Copy events"><svg><use href="#copy-icon"/></svg></button></div><pre id="events" tabindex="0"></pre>
+      </div>
+    </section>
+  </div>
+  <section class="panel review">
+    <div class="bar"><h2><svg><use href="#diff"/></svg>Differences <span id="count">–</span></h2><div class="spacer"></div><span id="summary"></span></div>
+    <div id="feedback" role="status">Starting the local Python runtime…</div>
+    <table hidden><thead><tr><th>Path</th><th>JustYAML</th><th>PyYAML</th></tr></thead><tbody id="changes"></tbody></table>
+  </section>
+  <footer><span>JustYAML 0.1.0</span><span>PyYAML 6.0.2</span><span>Pyodide 0.27.7</span><button id="licenses">Licenses</button></footer>
+</main>
+<dialog id="guide"><form method="dialog"><button aria-label="Close">×</button></form>
+  <h2>Reading the comparison</h2>
+  <p>Pick an example or paste YAML into the editor. Use <strong>Run</strong> or <kbd>Ctrl + Enter</kbd> after editing.</p>
+  <p>JustYAML applies the YAML 1.2 Core schema. PyYAML’s SafeLoader also treats values such as <code>NO</code>, <code>on</code> and <code>yes</code> as booleans.</p>
+  <p>The JSON view converts mapping keys to strings and dates to text. Multiple documents appear as a list. The event stream shows tags, anchors, aliases and scalar styles before type resolution.</p>
+  <p>The playground limits input to 65,536 characters and bounds result size. Inputs stay in this tab and disappear on reload.</p>
+</dialog>
+<dialog id="notices"><form method="dialog"><button aria-label="Close">×</button></form><h2>Licenses</h2><pre><!-- LICENSES --></pre></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
