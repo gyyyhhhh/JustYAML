@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Hashable, Iterator
+from collections.abc import Hashable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TypeAlias
 
-from .model import DuplicateKeyError, LimitError, Node, YAMLError, location
+from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError
 from .scanner import MAX_DEPTH, PREFIX
 
 Scalar: TypeAlias = str | int | bool | float | None
@@ -184,12 +184,28 @@ class AuditWarning:
     legacy_boolean: bool
 
 
-def warnings(node: Node, text: str) -> Iterator[AuditWarning]:
-    if node.style == ":" and not node.tag and LEGACY.fullmatch(node.value):
-        yield AuditWarning(
-            node.value,
-            *location(text, node.start),
-            node.value.lower() in {"on", "yes", "y"},
-        )
-    for child in node.children:
-        yield from warnings(child, text)
+def legacy_scalars(documents: Iterable[Document]) -> Iterator[Node]:
+    """Walk syntax in source order. Aliases never repeat the target's span."""
+
+    def visit(node: Node) -> Iterator[Node]:
+        if node.style == ":" and not node.tag and LEGACY.fullmatch(node.value):
+            yield node
+        for child in node.children:
+            yield from visit(child)
+
+    for doc in documents:
+        yield from visit(doc.root)
+
+
+def warnings(documents: Iterable[Document], text: str) -> Iterator[AuditWarning]:
+    # Count each span once even when many findings share one long line.
+    line = 1
+    start = previous = 0
+    for node in legacy_scalars(documents):
+        breaks = text.count("\n", previous, node.start)
+        if breaks:
+            line += breaks
+            start = text.rfind("\n", previous, node.start) + 1
+        column = node.start - start + 1 - int(text.startswith("\ufeff", start, node.start))
+        yield AuditWarning(node.value, line, column, node.value.lower() in {"on", "yes", "y"})
+        previous = node.start

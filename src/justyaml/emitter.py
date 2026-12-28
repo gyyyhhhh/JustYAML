@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Iterable, Iterator, Sequence
 from typing import Any
 
 from .model import Document, LimitError, Node, YAMLError, location
 from .parser import Parser
-from .resolver import LEGACY, Resolver, Scalar, scalar
+from .resolver import LEGACY, Resolver, Scalar, legacy_scalars, scalar
 from .scanner import MAX_DEPTH, decode, encoding
 
 PLAIN = re.compile(r"[A-Za-z_][A-Za-z_0-9./-]*")
@@ -84,15 +84,43 @@ class Stream:
         """Return the current document in its original input type."""
         return self._raw.encode(self._encoding) if self._encoding else self._raw
 
-    def _offset(self, position: int) -> int:
-        # Node spans count CRLF as one character. Keep mixed newline styles intact.
-        if "\r\n" not in self._raw:
-            return position
-        for match in re.finditer("\r\n", self._raw):
-            if match.start() >= position:
-                break
-            position += 1
-        return position
+    def _offsets(self, positions: Iterable[int]) -> Iterator[int]:
+        """Map ordered source offsets to raw text in one pass over CRLF pairs."""
+        shift = 0
+        pair = self._raw.find("\r\n")
+        for position in positions:
+            while 0 <= pair < position + shift:
+                shift += 1
+                pair = self._raw.find("\r\n", pair + 2)
+            yield position + shift
+
+    def _candidate(self, raw: str) -> Stream:
+        return Stream(raw.encode(self._encoding) if self._encoding else raw)
+
+    def _commit(self, candidate: Stream) -> None:
+        self._raw, self.text, self.documents = candidate._raw, candidate.text, candidate.documents
+
+    def quote_legacy_booleans(self) -> int:
+        """Quote plain YAML 1.1 boolean words in keys and values. Return the edit count."""
+        positions = (
+            pos for node in legacy_scalars(self.documents) for pos in (node.start, node.end)
+        )
+        pieces = []
+        start = 0
+        for offset in self._offsets(positions):
+            pieces.append(self._raw[start:offset])
+            start = offset
+        if not pieces:
+            return 0
+        count = len(pieces) // 2
+        pieces.append(self._raw[start:])
+        candidate = self._candidate('"'.join(pieces))
+        resolver = Resolver(candidate.text, True, 100_000, 32)
+        for doc in candidate.documents:
+            resolver.anchors.clear()
+            resolver.resolve(doc.root)
+        self._commit(candidate)
+        return count
 
     def _locate(self, path: Sequence[Hashable], document: int) -> tuple[Node, Node | None]:
         node = self.documents[document].root
@@ -121,7 +149,7 @@ class Stream:
     def set(self, path: Sequence[Hashable], value: Scalar, *, document: int = 0) -> None:
         """Replace a scalar atomically. A failed edit leaves this stream unchanged."""
         node, omitted_in = self._locate(path, document)
-        start, end = self._offset(node.start), self._offset(node.end)
+        start, end = self._offsets((node.start, node.end))
         token = encode(value, node.style)
         if omitted_in is not None:
             token = ": " + token
@@ -129,7 +157,7 @@ class Stream:
                 # Explicit block keys take a value indicator on a separate line.
                 _, column = location(self.text, omitted_in.start)
                 if self.text[node.start - 1] == "\n":
-                    start = self._offset(node.start - 1)
+                    start = next(self._offsets((node.start - 1,)))
                 line_end = BREAKS.search(self._raw, start)
                 start = end = line_end.start() if line_end else len(self._raw)
                 newline = line_end or BREAKS.search(self._raw)
@@ -147,7 +175,7 @@ class Stream:
             if trailing:
                 token += body[trailing.start() :]
         raw = self._raw[:start] + token + self._raw[end:]
-        candidate = Stream(raw.encode(self._encoding) if self._encoding else raw)
+        candidate = self._candidate(raw)
         # Resolve the whole edited document to catch duplicate keys and dangling aliases.
         Resolver(candidate.text, True, 100_000, 32).resolve(candidate.documents[document].root)
         changed, _ = candidate._locate(path, document)
@@ -158,7 +186,7 @@ class Stream:
             matches = type(actual) is type(value) and actual == value
         if not matches:
             raise YAMLError("Value conflicts with node tag or style", self.text, node.start)
-        self._raw, self.text, self.documents = raw, candidate.text, candidate.documents
+        self._commit(candidate)
 
 
 def parse(data: str | bytes) -> Stream:

@@ -82,4 +82,4 @@ def load(
 def audit(data: str | bytes) -> list[AuditWarning]:
     """Find unquoted scalars that YAML 1.1 may resolve as booleans."""
     parser = Parser(decode(data))
-    return [item for doc in parser.documents() for item in warnings(doc.root, parser.text)]
+    return list(warnings(parser.documents(), parser.text))
