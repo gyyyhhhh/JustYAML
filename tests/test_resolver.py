@@ -55,3 +55,9 @@ def test_boolean_audit_coordinates():
         ("yes", 1, 4, True),
         ("OFF", 2, 11, False),
     ]
+    assert audit("\ufeffx: yes")[0].column == 4
+
+
+def test_reused_nested_anchor():
+    value = load("outer: &config\n  inner: &config latest\ncopy: *config")
+    assert value == {"outer": {"inner": "latest"}, "copy": "latest"}

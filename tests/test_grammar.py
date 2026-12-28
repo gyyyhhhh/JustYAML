@@ -45,3 +45,9 @@ def test_lexical_boundaries(source):
 def test_invalid_syntax(source):
     with pytest.raises(YAMLError):
         list(events(source))
+
+
+def test_blank_block_before_next_key():
+    assert load("a: |+\n  \nb: value") == {"a": "\n", "b": "value"}
+    with pytest.raises(YAMLError, match="Over-indented"):
+        load("a: |\n    \n  content")

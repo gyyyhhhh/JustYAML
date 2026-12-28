@@ -9,12 +9,18 @@ from typing import Literal
 Kind = Literal["scalar", "alias", "seq", "map"]
 
 
+def location(source: str, offset: int) -> tuple[int, int]:
+    """One-based source position, excluding an initial byte order mark."""
+    start = source.rfind("\n", 0, offset) + 1
+    column = offset - start + 1 - int(source.startswith("\ufeff", start, offset))
+    return source.count("\n", 0, offset) + 1, column
+
+
 class YAMLError(ValueError):
     """An invalid document, unsupported conversion or resource limit."""
 
     def __init__(self, message: str, source: str = "", offset: int = 0) -> None:
-        self.line = source.count("\n", 0, offset) + 1
-        self.column = offset - source.rfind("\n", 0, offset)
+        self.line, self.column = location(source, offset)
         super().__init__(f"{message} at line {self.line}, column {self.column}")
 
 

@@ -24,14 +24,28 @@ MAX_DEPTH = 100
 MAX_SIZE = 16 * 1024 * 1024
 
 
+def encoding(data: bytes) -> str:
+    """Use the ordered signatures from YAML 1.2.2 §5.2, keeping any BOM in the text."""
+    if data.startswith((b"\x00\x00\xfe\xff", b"\x00\x00\x00")):
+        return "utf-32-be"
+    if data.startswith(b"\xff\xfe\x00\x00") or data[1:4] == b"\0\0\0":
+        return "utf-32-le"
+    if data.startswith((b"\xfe\xff", b"\0")):
+        return "utf-16-be"
+    if data.startswith(b"\xff\xfe") or data[1:2] == b"\0":
+        return "utf-16-le"
+    return "utf-8"
+
+
 def decode(data: str | bytes) -> str:
     if len(data) > MAX_SIZE:
         raise LimitError("Input size limit exceeded")
     if isinstance(data, bytes):
+        codec = encoding(data)
         try:
-            return data.decode("utf-8")
+            return data.decode(codec)
         except UnicodeDecodeError as exc:
-            raise YAMLError("Input is not UTF-8") from exc
+            raise YAMLError(f"Invalid {codec} input at byte {exc.start}") from exc
     return data
 
 

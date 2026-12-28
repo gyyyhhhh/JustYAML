@@ -52,7 +52,7 @@ def block_scalar(scan: Scanner, parent: int) -> Node:
         spaces = len(raw) - len(raw.lstrip(" "))
         if raw.strip(" "):
             if indent is None:
-                if lead > spaces:
+                if spaces > parent and lead > spaces:
                     scan.error("Over-indented leading blank line")
                 indent = max(parent + 1, spaces)
             if spaces < indent:

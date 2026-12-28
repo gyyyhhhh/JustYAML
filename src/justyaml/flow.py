@@ -12,6 +12,10 @@ class FlowParser(Scanner):
     def empty(self) -> Node:
         return Node("scalar", self.i, self.i, style=":")
 
+    @staticmethod
+    def omitted_value(key: Node) -> Node:
+        return Node("scalar", key.end, key.end, style=":")
+
     def decorate(self, node: Node, props: Properties) -> Node:
         if not props.any():
             return node
@@ -87,7 +91,7 @@ class FlowParser(Scanner):
                 self.gap(parent)
                 value = self.flow_item(parent, depth + 1)
             else:
-                value = self.empty()
+                value = self.omitted_value(key)
             if not seq:
                 entries.extend((key, value))
             elif paired or explicit:

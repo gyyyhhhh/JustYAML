@@ -8,10 +8,10 @@ import re
 from collections.abc import Hashable, Sequence
 from typing import Any
 
-from .model import Document, LimitError, Node, YAMLError
+from .model import Document, LimitError, Node, YAMLError, location
 from .parser import Parser
 from .resolver import LEGACY, Resolver, Scalar, scalar
-from .scanner import MAX_DEPTH, decode
+from .scanner import MAX_DEPTH, decode, encoding
 
 PLAIN = re.compile(r"[A-Za-z_][A-Za-z_0-9./-]*")
 BREAKS = re.compile(r"\r\n|\r|\n")
@@ -31,7 +31,9 @@ def encode(value: Scalar, style: str = "") -> str:
             return ".nan"
         if math.isinf(value):
             return "-.inf" if value < 0 else ".inf"
-        return repr(value)
+        # The default loader normalizes plain whole decimals to integers.
+        text = repr(value)
+        return text + "e0" if text.endswith(".0") else text
     if not isinstance(value, str):
         raise TypeError("Expected a scalar")
     if style == "'" and value.isprintable():
@@ -72,7 +74,7 @@ class Stream:
     """Concrete syntax with original trivia, line endings and immutable node snapshots."""
 
     def __init__(self, data: str | bytes) -> None:
-        self._binary = isinstance(data, bytes)
+        self._encoding = encoding(data) if isinstance(data, bytes) else None
         self._raw = decode(data)
         parser = Parser(self._raw)
         self.text = parser.text
@@ -80,7 +82,7 @@ class Stream:
 
     def render(self) -> str | bytes:
         """Return the current document in its original input type."""
-        return self._raw.encode("utf-8") if self._binary else self._raw
+        return self._raw.encode(self._encoding) if self._encoding else self._raw
 
     def _offset(self, position: int) -> int:
         # Node spans count CRLF as one character. Keep mixed newline styles intact.
@@ -92,8 +94,9 @@ class Stream:
             position += 1
         return position
 
-    def _locate(self, path: Sequence[Hashable], document: int) -> Node:
+    def _locate(self, path: Sequence[Hashable], document: int) -> tuple[Node, Node | None]:
         node = self.documents[document].root
+        omitted_in = None
         for part in path:
             if node.kind == "seq" and isinstance(part, int):
                 node = node.children[part]
@@ -101,7 +104,11 @@ class Stream:
                 for index in range(0, len(node.children), 2):
                     key = node.children[index]
                     if key.kind == "scalar" and scalar(key, self.text) == part:
-                        node = node.children[index + 1]
+                        child = node.children[index + 1]
+                        # With no colon, the zero-width value touches the end of the key.
+                        if child.start == key.end:
+                            omitted_in = node
+                        node = child
                         break
                 else:
                     raise KeyError(part)
@@ -109,14 +116,25 @@ class Stream:
                 raise KeyError(part)
         if node.kind != "scalar":
             raise YAMLError("Only direct scalar values can be edited", self.text, node.start)
-        return node
+        return node, omitted_in
 
     def set(self, path: Sequence[Hashable], value: Scalar, *, document: int = 0) -> None:
         """Replace a scalar atomically. A failed edit leaves this stream unchanged."""
-        node = self._locate(path, document)
+        node, omitted_in = self._locate(path, document)
         start, end = self._offset(node.start), self._offset(node.end)
         token = encode(value, node.style)
-        if start == end:
+        if omitted_in is not None:
+            token = ": " + token
+            if omitted_in.style != "{}":
+                # Explicit block keys take a value indicator on a separate line.
+                _, column = location(self.text, omitted_in.start)
+                if self.text[node.start - 1] == "\n":
+                    start = self._offset(node.start - 1)
+                line_end = BREAKS.search(self._raw, start)
+                start = end = line_end.start() if line_end else len(self._raw)
+                newline = line_end or BREAKS.search(self._raw)
+                token = (newline[0] if newline else "\n") + " " * (column - 1) + token
+        elif start == end:
             token = " " + token
         elif node.style in "|>":
             body = self._raw[start:end]
@@ -125,15 +143,20 @@ class Stream:
             sep = re.search(r"[ \t]+#", header)
             if sep:
                 token += header[sep.start() :]
-            if first:
-                token += first[0]
+            trailing = BREAKS.search(body, len(body.rstrip(" \t\r\n")))
+            if trailing:
+                token += body[trailing.start() :]
         raw = self._raw[:start] + token + self._raw[end:]
-        candidate = Stream(raw)
+        candidate = Stream(raw.encode(self._encoding) if self._encoding else raw)
         # Resolve the whole edited document to catch duplicate keys and dangling aliases.
         Resolver(candidate.text, True, 100_000, 32).resolve(candidate.documents[document].root)
-        changed = candidate._locate(path, document)
+        changed, _ = candidate._locate(path, document)
         actual = scalar(changed, candidate.text)
-        if type(actual) is not type(value) or (actual != value and actual is not value):
+        if isinstance(value, float) and math.isnan(value):
+            matches = isinstance(actual, float) and math.isnan(actual)
+        else:
+            matches = type(actual) is type(value) and actual == value
+        if not matches:
             raise YAMLError("Value conflicts with node tag or style", self.text, node.start)
         self._raw, self.text, self.documents = raw, candidate.text, candidate.documents
 

@@ -58,3 +58,53 @@ def test_emit_special_values():
         dump(cycle)
     with pytest.raises(LimitError):
         dump(1 << 2400)
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+@pytest.mark.parametrize("prefix", ["", "\ufeff"])
+def test_edit_preserves_encoding(codec, prefix):
+    original = prefix + "title: '春 🌸'\r\nqty: 2 # keep\n"
+    raw = original.encode(codec)
+    assert load(raw) == {"title": "春 🌸", "qty": 2}
+    tree = parse(raw)
+    assert tree.render() == raw
+    tree.set(("title",), "夏")
+    assert tree.render() == original.replace("春 🌸", "夏").encode(codec)
+
+
+def test_set_empty_anchored_scalar():
+    tree = parse("x: &a  # keep\ny: *a")
+    tree.set(("x",), "new")
+    assert tree.render() == "x: &a new  # keep\ny: *a"
+    assert load(tree.render()) == {"x": "new", "y": "new"}
+
+
+def test_set_key_without_colon():
+    tree = parse("flags: {alpha, beta: 9}\r\ngroup:\r\n  ? key # keep\r\n  other: 7")
+    tree.set(("flags", "alpha"), 1)
+    tree.set(("group", "key"), True)
+    assert tree.render() == (
+        "flags: {alpha: 1, beta: 9}\r\ngroup:\r\n  ? key # keep\r\n  : true\r\n  other: 7"
+    )
+    tree = parse("? key")
+    tree.set(("key",), 0)
+    assert tree.render() == "? key\n: 0"
+    tree = parse("? |-\n  line 1\n  line 2\nnext: 4")
+    tree.set(("line 1\nline 2",), 42)
+    assert tree.render() == "? |-\n  line 1\n  line 2\n: 42\nnext: 4"
+
+
+def test_block_edit_preserves_line_terminators():
+    tree = parse("a: |\r\n  line\n\nb: >- # last\n  old")
+    tree.set(("a",), "new")
+    tree.set(("b",), "text")
+    assert tree.render() == 'a: "new"\n\nb: "text" # last'
+
+
+def test_float_edit_roundtrip():
+    assert type(load(dump(1.0))) is float
+    tree = parse("n: 3")
+    tree.set(("n",), 1.0)
+    assert type(load(tree.render())["n"]) is float
+    tree.set(("n",), float("nan"))
+    assert math.isnan(load(tree.render())["n"])

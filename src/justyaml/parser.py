@@ -103,7 +103,7 @@ class Parser(FlowParser):
                 break
             if (outer.anchor and props.anchor) or (outer.tag and props.tag):
                 self.error("Repeated property before content")
-            insert = self.i
+            insert = start + len(self.text[start : self.i].rstrip(SPACE))
             outer = Properties(outer.anchor or props.anchor, outer.tag or props.tag)
 
         if self.peek() in "|>":
@@ -168,7 +168,8 @@ class Parser(FlowParser):
                 self.i += 1
                 value = self.block(indent, "explicit" if explicit else "value", depth + 1)
             else:
-                value = self.empty()
+                # A key-only entry has no colon. Keep the insertion point at the key.
+                value = self.omitted_value(key)
             children.extend((key, value))
             if self.boundary() or self.column() != indent or self.indicator("-"):
                 break

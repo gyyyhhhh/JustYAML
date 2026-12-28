@@ -8,7 +8,7 @@ from collections.abc import Hashable, Iterator
 from dataclasses import dataclass
 from typing import TypeAlias
 
-from .model import DuplicateKeyError, LimitError, Node, YAMLError
+from .model import DuplicateKeyError, LimitError, Node, YAMLError, location
 from .scanner import PREFIX
 
 Scalar: TypeAlias = str | int | bool | float | None
@@ -162,7 +162,8 @@ class Resolver:
                     depth = max(depth, key.depth, item.depth)
                 value = mapping
         result = Resolved(value, initial - self.remaining, depth)
-        if node.anchor:
+        # A nested declaration of the same name is later in serialization order.
+        if node.anchor and self.anchors[node.anchor] is None:
             self.anchors[node.anchor] = result
         return result
 
@@ -179,8 +180,7 @@ def warnings(node: Node, text: str) -> Iterator[AuditWarning]:
     if node.style == ":" and not node.tag and LEGACY.fullmatch(node.value):
         yield AuditWarning(
             node.value,
-            text.count("\n", 0, node.start) + 1,
-            node.start - text.rfind("\n", 0, node.start),
+            *location(text, node.start),
             node.value.lower() in {"on", "yes", "y"},
         )
     for child in node.children:
