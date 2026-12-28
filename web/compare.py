@@ -120,12 +120,25 @@ def present(response):
     return json.dumps(response)
 
 
+def quote_preview(text):
+    """Use the library's source edits even for keys that disappear in JSON."""
+    tree = justyaml.parse(text)
+    try:
+        count = tree.quote_legacy_booleans()
+    except justyaml.YAMLError as exc:
+        return {"error": str(exc)}
+    if count:
+        return {"count": count, "text": tree.render()}
+    return None
+
+
 def compare(text):
     response = {}
     try:
         response["events"] = "\n".join(justyaml.events(text))
         result = justyaml.load_all(text, max_nodes=12000, preserve_floats=True)
         response["justyaml"] = as_json(result[0] if len(result) == 1 else result)
+        response["quote"] = quote_preview(text)
     except (ValueError, OverflowError, RecursionError) as exc:
         response["leftError"] = str(exc)
         response.setdefault("events", str(exc))

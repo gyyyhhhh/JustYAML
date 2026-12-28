@@ -13,6 +13,7 @@ HTML = ROOT / "output" / "JustYAML.html"
 def check_examples(page: Page) -> None:
     examples = {
         "Booleans": {"country", "express", "tracking"},
+        "Workflow": {"on", "true", "env.COUNTRY"},
         "Numbers": {"permissions", "octal", "scale"},
         "Aliases": {"defaults.debug", "worker.debug", "scheduler.debug"},
         "Duplicate keys": set(),
@@ -78,6 +79,71 @@ def check_editor(page: Page) -> None:
         expect(dialog).to_be_hidden()
 
 
+def check_quotes(page: Page, width: int) -> None:
+    source = page.locator("#source")
+    preview = page.get_by_role("button", name="Preview quotes")
+    apply = page.get_by_role("button", name="Apply quotes")
+    undo = page.get_by_role("button", name="Undo quotes")
+    dialog = page.locator("#quote-dialog")
+    page.get_by_role("button", name="Workflow", exact=True).click()
+    expect(preview).to_be_visible()
+    original = source.input_value()
+    quoted = original.replace("on: [", '"on": [').replace("NO  #", '"NO"  #')
+    preview.click()
+    expect(dialog).to_be_visible()
+    assert page.locator("#patch .after .patch-code").all_text_contents() == [
+        '"on": [push, pull_request]  # Triggers',
+        '  COUNTRY: "NO"  # Norway',
+    ]
+    assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth && e.offsetWidth <= innerWidth")
+    page.screenshot(path=ROOT / f"output/playwright/preview-{width}.png")
+    page.get_by_role("button", name="Cancel").click()
+    expect(source).to_have_value(original)
+    expect(undo).to_be_hidden()
+    preview.click()
+    apply.click()
+    expect(source).to_have_value(quoted)
+    expect(page.locator("#count")).to_have_text("0")
+    expect(preview).to_be_hidden()
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download source").click()
+    assert download.value.path().read_bytes() == quoted.encode()
+    undo.click()
+    expect(source).to_have_value(original)
+    expect(page.locator("#count")).to_have_text("3")
+    expect(preview).to_be_visible()
+
+    # Never apply the previous result after a manual edit.
+    source.fill("key: &a yes  # 雪\ncopy: *a\n---\nvalue: 'on'\n")
+    expect(preview).to_be_hidden()
+    source.press("Control+Enter")
+    preview.click()
+    expect(page.locator("#patch .after")).to_have_count(1)
+    apply.click()
+    expect(source).to_have_value("key: &a \"yes\"  # 雪\ncopy: *a\n---\nvalue: 'on'\n")
+    expect(undo).to_be_visible()
+    source.fill("invalid: [on\n")
+    expect(undo).to_be_hidden()
+    source.press("Control+Enter")
+    expect(page.locator("#justyaml.error")).to_be_visible()
+    expect(preview).to_be_hidden()
+
+    # Quoting can cross the editor limit or the YAML implicit key limit.
+    for text, reason in [
+        ("key: yes\n#".ljust(65536, "x"), "editor limit"),
+        ("[on, " + "x" * 1018 + "]: old", "1024"),
+    ]:
+        source.fill(text)
+        source.press("Control+Enter")
+        preview.click()
+        expect(dialog).to_contain_text(reason)
+        expect(apply).to_be_hidden()
+        page.keyboard.press("Escape")
+        expect(source).to_have_value(text)
+    page.get_by_role("button", name="Booleans", exact=True).click()
+    expect(page.locator("#count")).to_have_text("3")
+
+
 def check_offline(browser: Browser, width: int, height: int) -> None:
     errors: list[str] = []
     page = browser.new_page(offline=True, viewport={"width": width, "height": height})
@@ -104,11 +170,12 @@ def check_offline(browser: Browser, width: int, height: int) -> None:
         assert source["x"] + source["width"] <= left["x"]
     check_examples(page)
     check_editor(page)
+    check_quotes(page, width)
     page.close()
     assert not errors, errors
     print(
         f"Chromium {width}x{height} offline=ok examples=ok editor=ok dialogs=ok "
-        "layout=ok download=ok external=0 errors=0"
+        "layout=ok download=ok quotes=ok undo=ok limits=ok external=0 errors=0"
     )
 
 

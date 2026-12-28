@@ -37,6 +37,8 @@
   <div class="bench">
     <section class="panel input">
       <div class="bar"><h2><svg><use href="#file"/></svg>YAML input</h2><div class="spacer"></div>
+        <button id="preview" class="edit-action" aria-haspopup="dialog" hidden>Preview quotes</button>
+        <button id="undo" class="edit-action" hidden>Undo quotes</button>
         <button class="icon" id="restore" title="Reset example" aria-label="Reset example"><svg><use href="#reset"/></svg></button>
         <button class="icon" id="download-yaml" title="Download source" aria-label="Download source"><svg><use href="#download"/></svg></button>
       </div>
@@ -75,8 +77,18 @@
   <h2>Reading the comparison</h2>
   <p>Pick an example or paste YAML into the editor. Use <strong>Run</strong> or <kbd>Ctrl + Enter</kbd> after editing.</p>
   <p>JustYAML applies the YAML 1.2 Core schema. PyYAML’s SafeLoader also treats values such as <code>NO</code>, <code>on</code> and <code>yes</code> as booleans.</p>
+  <p>Use <strong>Preview quotes</strong> to protect strings that YAML 1.1 can read as booleans. This includes mapping keys and single letters such as <code>y</code> and <code>n</code>, even when these two parsers agree. You can undo the change until your next edit.</p>
   <p>The JSON view converts mapping keys to strings and dates to text. Multiple documents appear as a list. The event stream shows tags, anchors, aliases and scalar styles before type resolution.</p>
   <p>The playground limits input to 65,536 characters and bounds result size. Inputs stay in this tab and disappear on reload.</p>
+</dialog>
+<dialog id="quote-dialog" aria-labelledby="quote-title" aria-describedby="quote-detail">
+  <h2 id="quote-title">Quote ambiguous strings</h2>
+  <p id="quote-detail"></p>
+  <div id="patch" tabindex="0" role="region" aria-label="Changed lines"></div>
+  <div class="actions">
+    <button id="cancel-quote" class="flat" autofocus>Cancel</button>
+    <button id="apply-quote" class="primary">Apply quotes</button>
+  </div>
 </dialog>
 <dialog id="notices"><form method="dialog"><button aria-label="Close">×</button></form><h2>Licenses</h2><pre><!-- LICENSES --></pre></dialog>
 <div id="toast" role="status" hidden></div>

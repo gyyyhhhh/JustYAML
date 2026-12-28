@@ -3,6 +3,7 @@ const get = id => document.getElementById(id);
 const source = get("source");
 const snippets = {
   "Booleans": "# Shipping preferences\ncountry: NO\nexpress: yes\ntracking: on\n\n# Explicit types\ninsured: true\nquantity: 2\nregion: \"NO\"",
+  "Workflow": "name: Build\non: [push, pull_request]  # Triggers\nenv:\n  COUNTRY: NO  # Norway\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ready",
   "Numbers": "permissions: 0644\noctal: 0o644\nhex: 0x1F\nscale: 1e3\nratio: 0.75",
   "Aliases": "defaults: &settings\n  retries: 3\n  debug: off\n\nworker: *settings\nscheduler: *settings",
   "Duplicate keys": "server:\n  host: localhost\n  port: 8080\n  port: 3000",
@@ -14,8 +15,11 @@ let worker, pending, timer, toastTimer;
 let started = false;
 let rerun = false;
 let last = null;
+let quote = null;
+let undo = null;
 const running = get("run");
 const statusEl = get("status");
+const dialog = get("quote-dialog");
 
 function notify(message) {
   const toast = get("toast");
@@ -33,6 +37,9 @@ function fail(message) {
   clearTimeout(timer);
   worker?.terminate();
   started = false;
+  rerun = false;
+  quote = null;
+  get("preview").hidden = true;
   state("error", "Retry with Run");
   get("feedback").textContent = message;
   get("feedback").hidden = false;
@@ -70,6 +77,8 @@ function run() {
   if (statusEl.dataset.state === "running") { rerun = true; return; }
   pending = source.value;
   state("running", "Comparing");
+  get("preview").hidden = true;
+  get("undo").hidden = true;
   for (const id of ["justyaml", "pyyaml", "events"]) get(id).replaceChildren();
   get("count").textContent = "–";
   get("feedback").textContent = "Comparing…";
@@ -80,6 +89,9 @@ function run() {
 }
 function markDirty() {
   const changed = last !== null && source.value !== last;
+  const current = !changed && statusEl.dataset.state === "ready";
+  get("preview").hidden = !current || !quote;
+  get("undo").hidden = !current || !undo;
   get("doc-state").textContent = changed ? "Run to refresh" : "";
   for (const button of get("examples").children) {
     button.setAttribute("aria-pressed", String(snippets[button.textContent] === source.value));
@@ -162,6 +174,7 @@ function showChanges(rows, total, invalid) {
   }
 }
 function output(data) {
+  quote = data.quote;
   const invalid = Boolean(data.leftError || data.rightError);
   for (const [id, err] of [["justyaml",data.leftError], ["pyyaml",data.rightError]]) {
     const view = get(id);
@@ -181,6 +194,7 @@ function showEvents(visible) {
 }
 function example(name) {
   active = name;
+  undo = null;
   source.value = snippets[name];
   source.setSelectionRange(0,0);
   source.scrollTop = source.scrollLeft = 0;
@@ -208,11 +222,69 @@ for (const button of document.querySelectorAll("[data-copy]")) {
     }
   };
 }
-source.addEventListener("input", paint);
+function previewQuotes() {
+  if (!quote || source.value !== last) return;
+  const patch = get("patch");
+  const detail = get("quote-detail");
+  const error = quote.error || (quote.text.length > source.maxLength
+    ? "Quoting would exceed the editor limit. Use a smaller input or the Python library." : "");
+  patch.replaceChildren();
+  patch.hidden = get("apply-quote").hidden = Boolean(error);
+  if (error) {
+    detail.textContent = error;
+  } else {
+    const before = last.split("\n");
+    const after = quote.text.split("\n");
+    const rows = document.createDocumentFragment();
+    const noun = quote.count === 1 ? "string" : "strings";
+    detail.textContent = "Add quotes around " + quote.count + " " + noun +
+      " that YAML 1.1 may read as booleans. Only changed lines are shown.";
+    for (let i = 0; i < after.length; i++) {
+      if (before[i] === after[i]) continue;
+      for (const [sign, line, css] of [["−", before[i], "before"], ["+", after[i], "after"]]) {
+        const row = document.createElement("div");
+        row.className = css;
+        row.append(token((i + 1) + " " + sign, "patch-line"), token(line, "patch-code"));
+        rows.append(row);
+      }
+    }
+    patch.append(rows);
+  }
+  dialog.showModal();
+  patch.scrollTop = 0;
+}
+function replaceSource(text) {
+  const {scrollTop, scrollLeft} = source;
+  source.value = text;
+  source.setSelectionRange(0, 0);
+  source.scrollTop = scrollTop;
+  source.scrollLeft = scrollLeft;
+  paint();
+  run();
+  source.focus({preventScroll:true});
+}
+get("preview").onclick = previewQuotes;
+get("cancel-quote").onclick = () => dialog.close();
+get("apply-quote").onclick = () => {
+  dialog.close();
+  if (!quote || source.value !== last) return;
+  undo = last;
+  replaceSource(quote.text);
+};
+get("undo").onclick = () => {
+  if (!undo || source.value !== last) return;
+  const original = undo;
+  undo = null;
+  replaceSource(original);
+};
+source.addEventListener("input", () => {
+  undo = null;
+  paint();
+});
 source.addEventListener("scroll", syncScroll);
 document.addEventListener("selectionchange", position);
 document.addEventListener("keydown", e => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !running.disabled) {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !running.disabled && !document.querySelector("dialog[open]")) {
     e.preventDefault();
     run();
   }
