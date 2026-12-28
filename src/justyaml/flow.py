@@ -47,16 +47,22 @@ class FlowParser(Scanner):
         if self.boundary() or ("\n" in self.text[start : self.i] and not self.indented(parent)):
             self.error("Unterminated or under-indented flow collection")
 
-    def flow_item(self, parent: int, depth: int) -> Node:
+    def flow_item(self, parent: int, depth: int, *, value: bool = False) -> Node:
         self.count(depth)
         props = Properties()
+        # An absent value belongs immediately after its colon or last
+        # property. Leave any following comment and whitespace in place.
+        insert = self.i
+        if value:
+            self.gap(parent)
         while self.peek() in "&!":
             self.property(props)
+            insert = self.i
             if self.peek() not in BREAK + FLOW:
                 self.error("Expected space after node property")
             self.gap(parent)
         if self.peek() in ",]}":
-            return self.decorate(self.empty(), props)
+            return self.decorate(Node("scalar", insert, insert, style=":"), props)
         if self.indicator("?", True):
             self.error("Unexpected key indicator")
         node = self.atom(parent, depth, True)
@@ -88,8 +94,7 @@ class FlowParser(Scanner):
                 ):
                     self.error("Invalid implicit key in flow sequence")
                 self.i += 1
-                self.gap(parent)
-                value = self.flow_item(parent, depth + 1)
+                value = self.flow_item(parent, depth + 1, value=True)
             else:
                 value = self.omitted_value(key)
             if not seq:

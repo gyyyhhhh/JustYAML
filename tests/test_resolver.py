@@ -61,3 +61,22 @@ def test_boolean_audit_coordinates():
 def test_reused_nested_anchor():
     value = load("outer: &config\n  inner: &config latest\ncopy: *config")
     assert value == {"outer": {"inner": "latest"}, "copy": "latest"}
+
+
+def test_aliases_cannot_bypass_collection_nesting_limit():
+    # Every definition is shallow in the input. As a mapping key the last
+    # alias would require recursively freezing the entire expanded sequence.
+    layers = []
+    for index in range(11):
+        item = "leaf" if index == 0 else f"*a{index - 1}"
+        layers.append(f"x{index}: &a{index} " + "[" * 65 + item + "]" * 65)
+    with pytest.raises(LimitError, match="nesting"):
+        load("\n".join(layers) + "\n? *a10\n: value")
+
+
+@pytest.mark.parametrize("outer, end", [("[", "]"), ("{key: ", "}")])
+def test_expanded_height_at_limit(outer, end):
+    source = "base: &b " + "[" * 98 + "ok" + "]" * 98 + "\ncopy: "
+    assert "copy" in load(source + outer + "*b" + end)
+    with pytest.raises(LimitError, match="nesting"):
+        load(source + outer * 2 + "*b" + end * 2)

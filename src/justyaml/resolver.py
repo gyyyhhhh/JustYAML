@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import TypeAlias
 
 from .model import DuplicateKeyError, LimitError, Node, YAMLError, location
-from .scanner import PREFIX
+from .scanner import MAX_DEPTH, PREFIX
 
 Scalar: TypeAlias = str | int | bool | float | None
 Value: TypeAlias = Scalar | list["Value"] | dict[Hashable, "Value"]
@@ -86,6 +86,7 @@ class Resolved:
     value: Value
     weight: int
     depth: int
+    height: int
 
 
 class Resolver:
@@ -119,12 +120,13 @@ class Resolver:
             if target is None or target.depth >= self.max_alias_depth:
                 raise LimitError("Recursive alias or alias depth exceeded", self.text, node.start)
             self.charge(target.weight, node)
-            return Resolved(target.value, target.weight, target.depth + 1)
+            return Resolved(target.value, target.weight, target.depth + 1, target.height)
         if node.anchor:
             self.anchors[node.anchor] = None
         initial = self.remaining
         self.charge(1, node)
         depth = 0
+        height = 0
         value: Value
         if node.kind == "scalar":
             value = scalar(node, self.text)
@@ -147,6 +149,7 @@ class Resolver:
                 for child in node.children:
                     item = self.resolve(child)
                     depth = max(depth, item.depth)
+                    height = max(height, item.height + 1)
                     seq.append(item.value)
                 value = seq
             else:
@@ -160,8 +163,13 @@ class Resolver:
                     item = self.resolve(next(children))
                     mapping[name] = item.value
                     depth = max(depth, key.depth, item.depth)
+                    height = max(height, key.height + 1, item.height + 1)
                 value = mapping
-        result = Resolved(value, initial - self.remaining, depth)
+        # The syntax depth of an alias omits its target. Bound the actual
+        # collection height before it can be used as a compound key.
+        if height > MAX_DEPTH:
+            raise LimitError("Expanded collection nesting exceeded", self.text, node.start)
+        result = Resolved(value, initial - self.remaining, depth, height)
         # A nested declaration of the same name is later in serialization order.
         if node.anchor and self.anchors[node.anchor] is None:
             self.anchors[node.anchor] = result

@@ -108,3 +108,19 @@ def test_float_edit_roundtrip():
     assert type(load(tree.render())["n"]) is float
     tree.set(("n",), float("nan"))
     assert math.isnan(load(tree.render())["n"])
+
+
+@pytest.mark.parametrize("prop", ["", " &v", " !!str", " &v !!str"])
+def test_fill_flow_value_before_its_comment(prop):
+    raw = f"options: {{key:{prop}  # keep with key\r\n  , other: 123}}"
+    tree = parse(raw)
+    tree.set(("options", "key"), "new")
+    assert tree.render() == raw.replace("  #", " new  #")
+    assert load(tree.render()) == {"options": {"key": "new", "other": 123}}
+
+
+def test_empty_flow_pair_value_keeps_its_line():
+    tree = parse("[a: # note\n  , b: 2]")
+    tree.set((0, "a"), 3)
+    assert tree.render() == "[a: 3 # note\n  , b: 2]"
+    assert load(tree.render()) == [{"a": 3}, {"b": 2}]
