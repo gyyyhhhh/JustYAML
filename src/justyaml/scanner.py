@@ -1,4 +1,5 @@
 """Lexical operations shared by the flow and indentation grammars."""
+
 from __future__ import annotations
 
 import re
@@ -12,11 +13,13 @@ SPACE = " \t"
 BREAK = " \t\n\0"
 FLOW = "[]{},"
 PREFIX = "tag:yaml.org,2002:"
-ESCAPES = dict(zip("0abtnvfre \"\\/N_LP\t", "\0\a\b\t\n\v\f\r\x1b \"\\/\x85\xa0\u2028\u2029\t"))
+ESCAPES = dict(zip('0abtnvfre "\\/N_LP\t', '\0\a\b\t\n\v\f\r\x1b "\\/\x85\xa0\u2028\u2029\t'))
 INVALID = re.compile(r"[^\t\n\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 ANCHOR = re.compile(r"[^ \t\n\[\]{},]+")
 HEX = re.compile(r"[0-9A-Fa-f]+")
 BAD_PERCENT = re.compile(r"%(?![0-9a-fA-F]{2})")
+PLAIN_STOP = re.compile(r"\n|:(?=[ \t\n]|$)|(?<=[ \t])#")
+FLOW_STOP = re.compile(r"[\n\[\]{},]|:(?=[ \t\n\[\]{},]|$)|(?<=[ \t])#")
 MAX_DEPTH = 100
 MAX_SIZE = 16 * 1024 * 1024
 
@@ -49,6 +52,7 @@ class Scanner:
             raise YAMLError("Non-printable character", self.text, bad.start())
         self.i = int(self.text.startswith("\ufeff"))
         self.tags: dict[str, str] = {}
+        self.length = len(self.text)
         self.remaining = 200_000
 
     def error(self, reason: str) -> NoReturn:
@@ -61,7 +65,7 @@ class Scanner:
 
     def peek(self, delta: int = 0) -> str:
         pos = self.i + delta
-        return self.text[pos] if pos < len(self.text) else "\0"
+        return self.text[pos] if pos < self.length else "\0"
 
     def line_start(self) -> int:
         start = self.text.rfind("\n", 0, self.i) + 1
@@ -98,8 +102,7 @@ class Scanner:
             self.i += 1
 
     def end_line(self) -> None:
-        if self.peek() not in BREAK:
-            self.error("Missing separation after token")
+        """Consume trailing content after a validated document-end marker."""
         self.spaces()
         if self.peek() not in "\0\n#":
             self.error("Unexpected trailing content")
@@ -130,14 +133,14 @@ class Scanner:
         if self.peek() == "<":
             self.i += 1
             stop = self.text.find(">", self.i, self.line_end())
-            value = self.text[self.i:stop]
+            value = self.text[self.i : stop]
             if stop < 0 or not value or any(c in SPACE for c in value):
                 self.error("Invalid verbatim tag")
             self.i = stop + 1
             return self.uri(value)
         while self.peek() not in BREAK + FLOW:
             self.i += 1
-        name = self.text[start:self.i]
+        name = self.text[start : self.i]
         if name == "!":
             return name
         split = name.find("!", 1) + 1 or 1
@@ -164,7 +167,7 @@ class Scanner:
         if code not in "xuU":
             self.error("Unknown escape sequence")
         width = {"x": 2, "u": 4, "U": 8}[code]
-        digits = self.text[self.i:self.i + width]
+        digits = self.text[self.i : self.i + width]
         if len(digits) != width or not HEX.fullmatch(digits):
             self.error("Expected hexadecimal escape")
         value = int(digits, 16)
@@ -206,7 +209,7 @@ class Scanner:
                 pos = self.i
                 self.spaces()
                 if self.peek() != "\n":
-                    parts.append(self.text[pos:self.i])
+                    parts.append(self.text[pos : self.i])
                 continue
             elif c == "\n":
                 parts.append(self.fold(parent))
@@ -222,14 +225,9 @@ class Scanner:
         parts: list[str] = []
         while True:
             line = self.i
-            while True:
-                c = self.peek()
-                if c in "\n\0" or (flow and c in FLOW) or self.indicator(":", flow):
-                    break
-                if c == "#" and self.text[self.i - 1] in SPACE:
-                    break
-                self.i += 1
-            content = self.text[line:self.i].rstrip(SPACE)
+            stop = (FLOW_STOP if flow else PLAIN_STOP).search(self.text, line)
+            self.i = stop.start() if stop else self.length
+            content = self.text[line : self.i].rstrip(SPACE)
             if not content:
                 self.error("Expected scalar")
             parts.append(content)
@@ -241,8 +239,13 @@ class Scanner:
                 self.i += 1
                 self.spaces()
                 count += 1
-            if (self.boundary() or not self.indented(parent) or self.peek() == "#"
-                    or (flow and self.peek() in FLOW) or self.indicator(":", flow)):
+            if (
+                self.boundary()
+                or not self.indented(parent)
+                or self.peek() == "#"
+                or (flow and self.peek() in FLOW)
+                or self.indicator(":", flow)
+            ):
                 break
             parts.append(" " if count == 1 else "\n" * (count - 1))
         self.i = end

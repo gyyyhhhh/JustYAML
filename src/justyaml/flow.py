@@ -1,4 +1,5 @@
 """Inline nodes, flow collections and the compact pair syntax of flow sequences."""
+
 from __future__ import annotations
 
 from dataclasses import replace
@@ -39,7 +40,7 @@ class FlowParser(Scanner):
             self.error("Comment needs preceding separation")
         start = self.i
         self.trivia()
-        if self.boundary() or (self.line_start() > start and not self.indented(parent)):
+        if self.boundary() or ("\n" in self.text[start : self.i] and not self.indented(parent)):
             self.error("Unterminated or under-indented flow collection")
 
     def flow_item(self, parent: int, depth: int) -> Node:
@@ -76,7 +77,11 @@ class FlowParser(Scanner):
             key = self.flow_item(parent, depth + 1)
             paired = self.peek() == ":"
             if paired:
-                if seq and not explicit and ("\n" in self.text[start:self.i] or self.i - start > 1024):
+                if (
+                    seq
+                    and not explicit
+                    and ("\n" in self.text[start : self.i] or self.i - start > 1024)
+                ):
                     self.error("Invalid implicit key in flow sequence")
                 self.i += 1
                 self.gap(parent)
@@ -96,5 +101,10 @@ class FlowParser(Scanner):
             self.i += 1
             self.gap(parent)
         self.i += 1
-        return Node("seq" if seq else "map", begin, self.i,
-                    style="[]" if seq else "{}", children=tuple(entries))
+        return Node(
+            "seq" if seq else "map",
+            begin,
+            self.i,
+            style="[]" if seq else "{}",
+            children=tuple(entries),
+        )

@@ -1,11 +1,12 @@
 """YAML 1.2 Core resolution without dynamic constructors."""
+
 from __future__ import annotations
 
 import math
 import re
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterator
 from dataclasses import dataclass
-from typing import Iterator, TypeAlias
+from typing import TypeAlias
 
 from .model import DuplicateKeyError, LimitError, Node, YAMLError
 from .scanner import PREFIX
@@ -13,7 +14,14 @@ from .scanner import PREFIX
 Scalar: TypeAlias = str | int | bool | float | None
 Value: TypeAlias = Scalar | list["Value"] | dict[Hashable, "Value"]
 NULL = {"", "~", "null", "Null", "NULL"}
-BOOLEANS = {"true": True, "True": True, "TRUE": True, "false": False, "False": False, "FALSE": False}
+BOOLEANS = {
+    "true": True,
+    "True": True,
+    "TRUE": True,
+    "false": False,
+    "False": False,
+    "FALSE": False,
+}
 LEGACY = re.compile(r"y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF")
 DECIMAL = re.compile(r"[-+]?[0-9]+")
 OCTAL = re.compile(r"0o[0-7]+")
@@ -39,7 +47,15 @@ def scalar(node: Node, text: str) -> Scalar:
     if tag in ("", "bool") and s in BOOLEANS:
         return BOOLEANS[s]
     if tag in ("", "int"):
-        base = 10 if DECIMAL.fullmatch(s) else 8 if OCTAL.fullmatch(s) else 16 if HEX.fullmatch(s) else 0
+        base = (
+            10
+            if DECIMAL.fullmatch(s)
+            else 8
+            if OCTAL.fullmatch(s)
+            else 16
+            if HEX.fullmatch(s)
+            else 0
+        )
         if base:
             if len(s) > 640:
                 raise LimitError("Integer digit limit exceeded", text, node.start)
@@ -75,8 +91,14 @@ class Resolved:
 class Resolver:
     """Count the full logical expansion even when aliases share a Python object."""
 
-    def __init__(self, text: str, strict: bool, max_nodes: int, max_alias_depth: int,
-                 preserve_floats: bool = False) -> None:
+    def __init__(
+        self,
+        text: str,
+        strict: bool,
+        max_nodes: int,
+        max_alias_depth: int,
+        preserve_floats: bool = False,
+    ) -> None:
         self.text = text
         self.preserve_floats = preserve_floats
         self.strict = strict
@@ -107,9 +129,14 @@ class Resolver:
         if node.kind == "scalar":
             value = scalar(node, self.text)
             # JSON uses one number category. Preserve explicit types and negative zero.
-            if (not self.preserve_floats and isinstance(value, float) and not node.tag
-                    and WHOLE.fullmatch(node.value) and abs(value) < 2**53
-                    and (value or not node.value.startswith("-"))):
+            if (
+                not self.preserve_floats
+                and isinstance(value, float)
+                and not node.tag
+                and WHOLE.fullmatch(node.value)
+                and abs(value) < 2**53
+                and (value or not node.value.startswith("-"))
+            ):
                 value = int(value)
         else:
             tag = node.tag.removeprefix(PREFIX)
@@ -150,8 +177,11 @@ class AuditWarning:
 
 def warnings(node: Node, text: str) -> Iterator[AuditWarning]:
     if node.style == ":" and not node.tag and LEGACY.fullmatch(node.value):
-        yield AuditWarning(node.value, text.count("\n", 0, node.start) + 1,
-                           node.start - text.rfind("\n", 0, node.start),
-                           node.value.lower() in {"on", "yes", "y"})
+        yield AuditWarning(
+            node.value,
+            text.count("\n", 0, node.start) + 1,
+            node.start - text.rfind("\n", 0, node.start),
+            node.value.lower() in {"on", "yes", "y"},
+        )
     for child in node.children:
         yield from warnings(child, text)

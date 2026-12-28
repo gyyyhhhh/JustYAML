@@ -1,16 +1,31 @@
 """Parse YAML 1.2 into events, editable source trees or safe Python objects."""
+
 from __future__ import annotations
 
-from typing import Iterator
+from collections.abc import Iterator
 
+from .emitter import Stream, dump, parse
 from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError
 from .parser import Parser
 from .resolver import AuditWarning, Resolver, Scalar, Value, warnings
 from .scanner import decode
 
 __all__ = [
-    "Document", "Node", "DuplicateKeyError", "LimitError", "YAMLError", "AuditWarning",
-    "Scalar", "Value", "events", "load", "load_all", "audit",
+    "AuditWarning",
+    "Document",
+    "DuplicateKeyError",
+    "LimitError",
+    "Node",
+    "Scalar",
+    "Stream",
+    "Value",
+    "YAMLError",
+    "audit",
+    "dump",
+    "events",
+    "load",
+    "load_all",
+    "parse",
 ]
 
 
@@ -24,12 +39,18 @@ def events(data: str | bytes) -> Iterator[str]:
 
 
 def load_all(
-    data: str | bytes, *, strict_duplicate_keys: bool = True,
-    max_nodes: int = 100_000, max_alias_depth: int = 32, preserve_floats: bool = False,
+    data: str | bytes,
+    *,
+    strict_duplicate_keys: bool = True,
+    max_nodes: int = 100_000,
+    max_alias_depth: int = 32,
+    preserve_floats: bool = False,
 ) -> list[Value]:
     """Load a stream. Anchors are confined to each document. Budgets span the stream."""
     parser = Parser(decode(data))
-    resolver = Resolver(parser.text, strict_duplicate_keys, max_nodes, max_alias_depth, preserve_floats)
+    resolver = Resolver(
+        parser.text, strict_duplicate_keys, max_nodes, max_alias_depth, preserve_floats
+    )
     result = []
     for doc in parser.documents():
         resolver.anchors.clear()
@@ -38,12 +59,21 @@ def load_all(
 
 
 def load(
-    data: str | bytes, *, strict_duplicate_keys: bool = True,
-    max_nodes: int = 100_000, max_alias_depth: int = 32, preserve_floats: bool = False,
+    data: str | bytes,
+    *,
+    strict_duplicate_keys: bool = True,
+    max_nodes: int = 100_000,
+    max_alias_depth: int = 32,
+    preserve_floats: bool = False,
 ) -> Value:
     """Load at most one document, or return None for an empty stream."""
-    docs = load_all(data, strict_duplicate_keys=strict_duplicate_keys,
-                    max_nodes=max_nodes, max_alias_depth=max_alias_depth, preserve_floats=preserve_floats)
+    docs = load_all(
+        data,
+        strict_duplicate_keys=strict_duplicate_keys,
+        max_nodes=max_nodes,
+        max_alias_depth=max_alias_depth,
+        preserve_floats=preserve_floats,
+    )
     if len(docs) > 1:
         raise YAMLError("Multiple documents, use load_all")
     return docs[0] if docs else None

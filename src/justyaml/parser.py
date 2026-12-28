@@ -1,8 +1,10 @@
 """Recursive descent over the YAML stream and its block collections."""
+
 from __future__ import annotations
 
 import re
-from typing import Iterator, Literal
+from collections.abc import Iterator
+from typing import Literal
 
 from .block import block_scalar
 from .flow import FlowParser
@@ -19,14 +21,17 @@ class Parser(FlowParser):
         version = False
         while self.peek() == "%" and self.column() == 0:
             end = self.line_end()
-            words = re.split(r"[ \t]+#", self.text[self.i:end], maxsplit=1)[0].split()
+            words = re.split(r"[ \t]+#", self.text[self.i : end], maxsplit=1)[0].split()
             if words[0] == "%YAML":
                 if version or len(words) != 2 or not re.fullmatch(r"1\.[0-9]+", words[1]):
                     self.error("Invalid or duplicate YAML version")
                 version = True
             elif words[0] == "%TAG":
-                if (len(words) != 3 or not re.fullmatch("!(?:[a-zA-Z0-9-]*!)?", words[1])
-                        or words[1] in handles):
+                if (
+                    len(words) != 3
+                    or not re.fullmatch("!(?:[a-zA-Z0-9-]*!)?", words[1])
+                    or words[1] in handles
+                ):
                     self.error("Invalid or duplicate tag directive")
                 handles.add(words[1])
                 self.tags[words[1]] = self.uri(words[2])
@@ -87,9 +92,9 @@ class Parser(FlowParser):
                 return self.decorate(Node("scalar", insert, insert, style=":"), outer)
             indent = self.column()
             sequence = self.indicator("-")
-            if fresh and indent <= parent:
-                if not (sequence and indent == parent and context in ("value", "explicit")):
-                    return self.decorate(Node("scalar", insert, insert, style=":"), outer)
+            indentless = sequence and indent == parent and context in ("value", "explicit")
+            if fresh and indent <= parent and not indentless:
+                return self.decorate(Node("scalar", insert, insert, style=":"), outer)
             if fresh and indent > parent and not self.indented(parent):
                 self.error("Tab in indentation")
             start = self.i
@@ -105,7 +110,7 @@ class Parser(FlowParser):
             scalar = block_scalar(self, parent)
             return self.decorate(self.decorate(scalar, props), outer)
         compact = fresh or context in ("item", "explicit")
-        prefix = self.text[self.line_start() if fresh else before:start]
+        prefix = self.text[self.line_start() if fresh else before : start]
         key: Node | None = None
         if not sequence and not self.indicator("?"):
             key = self.decorate(self.atom(parent, depth, False), props)
@@ -127,7 +132,7 @@ class Parser(FlowParser):
         return self.decorate(node, outer)
 
     def check_key(self, start: int) -> None:
-        if self.i - start > 1024 or "\n" in self.text[start:self.i]:
+        if self.i - start > 1024 or "\n" in self.text[start : self.i]:
             self.error("Implicit block keys must be on one line and at most 1024 characters")
 
     def sequence(self, indent: int, depth: int) -> Node:
@@ -167,6 +172,6 @@ class Parser(FlowParser):
             children.extend((key, value))
             if self.boundary() or self.column() != indent or self.indicator("-"):
                 break
-            if "\t" in self.text[self.line_start():self.i]:
+            if "\t" in self.text[self.line_start() : self.i]:
                 self.error("Tab in key indentation")
         return Node("map", start, children[-1].end, children=tuple(children))

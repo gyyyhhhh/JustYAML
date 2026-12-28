@@ -1,8 +1,10 @@
 """Source coordinates, concrete syntax and YAML test-suite events."""
+
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Iterator, Literal
+from typing import Literal
 
 Kind = Literal["scalar", "alias", "seq", "map"]
 
@@ -24,8 +26,9 @@ class LimitError(YAMLError):
     """Resolving this document would exceed a resource limit."""
 
 
-_ESCAPES = str.maketrans({"\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r",
-                           "\0": "\\0", "\b": "\\b"})
+_ESCAPES = str.maketrans(
+    {"\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r", "\0": "\\0", "\b": "\\b"}
+)
 
 
 @dataclass(frozen=True, slots=True)

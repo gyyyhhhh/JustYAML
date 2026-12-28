@@ -1,4 +1,5 @@
 """Indentation and chomping of literal and folded block scalars."""
+
 from __future__ import annotations
 
 import re
@@ -47,7 +48,7 @@ def block_scalar(scan: Scanner, parent: int) -> Node:
     final_break = False
     while not scan.boundary():
         end = scan.line_end()
-        raw = scan.text[scan.i:end]
+        raw = scan.text[scan.i : end]
         spaces = len(raw) - len(raw.lstrip(" "))
         if raw.strip(" "):
             if indent is None:
