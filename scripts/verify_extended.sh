@@ -31,6 +31,7 @@ record wave2 python -I -S -X faulthandler scripts/check_wave2.py
 record values python -I -S -X faulthandler scripts/check_values.py
 if (( $# == 1 )); then
     record comparison python scripts/check_equivalence.py "$1"
+    record readers python scripts/check_readers.py "$1"
 fi
 record edits python scripts/check_edits.py --all-values
 record structures python scripts/check_structures.py --all

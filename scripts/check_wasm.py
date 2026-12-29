@@ -4,10 +4,10 @@ import base64
 import hashlib
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
+from doc_examples import documentation_examples
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,13 +40,11 @@ def payload():
     documents = {
         raw for name in REPOS if name != "suite" for raw in verified(name).values() if raw.strip()
     }
-    guide = (ROOT / "docs/TRADE_OFFS.md").read_text(encoding="utf-8")
-    examples = re.findall(r"^```python\n(.*?)^```$", guide, re.DOTALL | re.MULTILINE)
-    assert len(examples) == 9
+    examples = documentation_examples()
     return json.dumps([cases, [encoded(raw) for raw in sorted(documents)], examples])
 
 
-# Only local, trusted guide examples run as code. Fixture bytes enter through
+# Only local, trusted documentation examples run as code. Fixture bytes enter through
 # a data argument. Test the embedded distribution without a package download.
 CHECK = r"""
 import base64, json, sys, platform

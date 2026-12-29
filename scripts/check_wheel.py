@@ -3,7 +3,6 @@
 import json
 import os
 import platform
-import re
 import subprocess
 import sys
 import sysconfig
@@ -11,6 +10,8 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+
+from doc_examples import documentation_examples
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,9 +37,7 @@ def verify_sources():
 
 def main():
     wheel = verify_sources()
-    docs = (ROOT / "docs/TRADE_OFFS.md").read_text(encoding="utf-8")
-    examples = re.findall(r"^```python\n(.*?)^```$", docs, re.DOTALL | re.MULTILINE)
-    assert len(examples) >= 9
+    examples = documentation_examples()
     with tempfile.TemporaryDirectory() as folder:
         subprocess.run([sys.executable, "-I", "-m", "venv", folder], check=True)
         exe = Path(folder) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -87,6 +86,10 @@ assert metadata.version("justyaml") == "0.1.0"
         assert validation == {"file": "<stdin>", "valid": True, "error": None}
         assert b"=VAL :NO" in run(*cli, "--events", data=raw)
         assert json.loads(run(*cli, "--to-json", data=raw)) == {"on": "push", "country": "NO"}
+        audit = json.loads(run(*cli, "--compat", "--json", data=b"mode: 0644\n", code=1))
+        assert audit["findings"][0]["kind"] == "legacy_octal"
+        formatted = run(*cli, "--format", "--multiline", "block", data=b'{"task":"a\\nb\\n"}')
+        assert formatted == b"task: |\n  a\n  b\n"
         assert not run(*cli, "--to-json", data=b".inf", code=2)
         file = Path(folder) / "quote.yaml"
         file.write_bytes(raw)

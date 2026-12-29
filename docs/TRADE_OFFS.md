@@ -8,7 +8,7 @@ with a built wheel, install it with the following command.
 python -m pip install --no-deps dist/justyaml-0.1.0-py3-none-any.whl
 ```
 
-## Check a workflow for YAML 1.1 boolean words
+## Audit a workflow for YAML 1.1 compatibility
 
 An unquoted `on` key can become the boolean `true` when an older loader reads
 a GitHub Actions workflow. The first command reports ambiguous keys and
@@ -37,6 +37,46 @@ error. An input failure returns an empty list plus an error containing
 JSON and text audits have the same exit codes. `--json` and `--quote` are
 mutually exclusive.
 
+### Check all five migration hazards
+
+Use `--compat` for the broader audit. The original `audit()` and default CLI
+still report only legacy boolean words. `audit_compat()` walks unquoted,
+untagged scalar tokens in source order. It returns a list of immutable
+`CompatWarning` objects with `kind`, `value`, `line`, `column` and `detail`.
+Locations are one-based. Aliases do not repeat findings at the reference.
+
+| Kind | Example | What may change in a YAML 1.1 consumer |
+| --- | --- | --- |
+| `legacy_boolean` | `on`, `NO`, `y` | A string becomes a boolean. The single-letter forms depend on the loader. |
+| `legacy_octal` | `0644` | A decimal value of 644 becomes octal 644, or decimal 420. |
+| `sexagesimal` | `1:30` | Text becomes a base-60 number, here 90. |
+| `implicit_timestamp` | `2026-01-01` | Text becomes a date or timestamp. |
+| `merge_key` | `<<` in key position | A literal key can trigger a mapping merge. |
+
+```python
+import justyaml as yaml
+
+text = "on: push\nmode: 0644\ndate: 2026-01-01\n"
+warnings = yaml.audit_compat(text, checks={"legacy_octal", "implicit_timestamp"})
+assert [(w.kind, w.value, w.line, w.column) for w in warnings] == [
+    ("legacy_octal", "0644", 2, 7),
+    ("implicit_timestamp", "2026-01-01", 3, 7),
+]
+assert [w.value for w in yaml.audit(text)] == ["on"]
+```
+
+Omit `checks` to enable every rule. An empty iterable selects none and an
+unknown name raises `ValueError`. The rules recognize source spellings.
+They do not validate calendar dates or predict every loader's constructors.
+The Python audit only needs syntax. The CLI validates Core values first,
+so a dangling alias or duplicate key returns status 2.
+
+```sh
+python -m justyaml --compat .github/workflows manifests
+python -m justyaml --compat --json .
+python -m justyaml --format --indent 4 --multiline block --sort-keys config.json
+```
+
 ### Validate, preview and convert
 
 ```sh
@@ -47,19 +87,28 @@ python -m justyaml --events workflow.yml
 python -m justyaml --to-json compose.yaml
 ```
 
-The default audit, validation, diff and in-place quoting accept multiple
-paths. With no path the command reads standard input. A single `-` can stand
+Both audits, validation, diff and in-place quoting accept multiple files
+and directories. Directory scans include regular `.yaml` and `.yml` files
+recursively, with case-insensitive extensions and lexical path order within
+each argument. Scans include `.github/workflows` and skip nested `.git`
+directories, symlinks and Windows junctions. An explicitly named file can
+use any extension. An empty directory has zero findings.
+
+With no path the command reads standard input. A single `-` can stand
 for stdin in a batch. In-place quoting requires file paths for every input.
-Events, JSON conversion and quoted YAML on stdout each take one input.
+Events, formatting, JSON conversion and quoted YAML on stdout each take one
+file or standard input. They reject directory arguments.
 
 | Command | Output | Exit status |
 | --- | --- | --- |
 | Audit, optionally `--json` | Ambiguous words and locations | 1 with findings, 0 when clean |
+| `--compat`, optionally `--json` | Five kinds of YAML 1.1 migration findings | 1 with findings, 0 when clean |
 | `--validate`, optionally `--json` | Silent success or a report with `file`, `valid` and `error` | 0 for a valid stream |
 | `--quote --diff` | UTF-8 unified diff of LF-normalized text, with the initial BOM removed | 1 if a change is pending, otherwise 0 |
 | `--quote -i` or `--quote --in-place` | Writes changed files only | 0 on success |
 | `--events` | Syntax events, even for streams with duplicate keys or unresolved aliases | 0 if the syntax parses |
 | `--to-json` | One UTF-8 JSON value, or an array for zero or multiple documents | 0 on success |
+| `--format` | UTF-8 block YAML with LF line endings and `---` between documents | 0 on success |
 
 Errors return 2. A batch processes paths in order and returns the highest
 status. With more than one input, `--json` wraps the per-file reports in
@@ -81,6 +130,15 @@ spelling and rejects non-finite numbers, compound keys, and collisions such
 as `1` and `"1"` in the same mapping. The command buffers the complete result
 and permits up to 16 MiB of UTF-8 including the final LF. A downstream
 consumer may still round long integers.
+
+`--format` resolves values with `preserve_floats=True` and serializes them
+again. It drops comments, presentation choices and anchors. Empty or
+comment-only input produces no documents. Use `--indent N` for a positive
+mapping indentation step, `--sort-keys` to sort recursively and
+`--multiline block` (or bare `--multiline`) for literal text. The default is
+`--multiline quoted`. The command checks the entire output against a 16 MiB
+UTF-8 limit before writing, including document separators. If a later
+document fails, stdout stays empty.
 
 ```python
 import justyaml as yaml
@@ -137,6 +195,10 @@ edit leaves the stream unchanged. Old node references remain snapshots.
   nodes are never reserialized.
 - A sequence index must be an integer. Booleans raise `TypeError` even
   though Python treats them as integers in many other contexts.
+- Lookup distinguishes `1`, `True` and `1.0` and accepts any floating NaN
+  for a `.nan` key. The loader still rejects keys that collide in a Python
+  dictionary. For new values use lists and dictionaries. Passing tuples or
+  frozensets as values to `add`, `replace` or `append_document` raises `TypeError`.
 
 ### Inspect a path without loading every value
 
@@ -159,6 +221,10 @@ a fresh resolved value. Omitting the fallback propagates `KeyError` or
 `IndexError` for a missing path or document. Giving a fallback only handles
 these lookup errors. Invalid tags or unresolved aliases in the selected
 value still raise errors.
+
+`get(path, preserve_floats=True)` keeps whole decimal values as floats, including
+ones reached through an alias. The default follows `load`. Paths use the
+default Core key types in either case.
 
 Each visited mapping gets a scalar key index for that snapshot. A selected
 alias resolves the preceding anchor with that name in its own document.
@@ -224,6 +290,22 @@ mapping key can place it **before** the last entry. Appending to a sequence
 raises `YAMLError` if adding a line break would change that scalar. The
 original bytes remain intact. Inserting at another position is still possible.
 
+For `add` and `replace` in block style, the default `indent=None` infers
+the indentation step from the surrounding block or a sibling. With no
+usable example it falls back to two spaces. Set a positive integer to
+override it for the new subtree.
+
+```python
+import justyaml as yaml
+
+tree = yaml.parse("server:\n    port: 443\n    timeout: 4.0\n")
+tree.add(("server", "tls"), {"cert": "a.pem"}, style="block")
+assert tree.render().endswith("    tls:\n        cert: a.pem\n")
+assert type(tree.get(("server", "timeout"), preserve_floats=True)) is float
+tree.replace(("server", "tls"), {"cert": "b.pem"}, style="block", indent=2)
+assert tree.render().endswith("    tls:\n      cert: b.pem\n")
+```
+
 ### Rename a key or replace a subtree
 
 ```python
@@ -251,6 +333,37 @@ the anchor and updates its references. Both methods protect referenced
 anchors that would disappear. An incompatible explicit tag can prevent a
 change. Comments inside a replaced subtree belong to that subtree. Outside
 text, including independent comments, retains its original bytes.
+
+### Append or remove a document
+
+```python
+import justyaml as yaml
+
+tree = yaml.parse(b"\xef\xbb\xbf# deployment\r\n")
+tree.append_document({"name": "api"})
+first = tree.render()
+tree.append_document({"name": "worker"}, style="flow")
+assert tree.render() == first + b"---\r\n{name: worker}\r\n"
+tree.remove_document()  # The default index is -1.
+assert tree.render() == first
+tree.remove_document(0)
+assert tree.render() == b"\xef\xbb\xbf# deployment\r\n"
+```
+
+Use `append_document(value, style="block", indent=2)` to start an empty
+or comment-only stream. Direct value edits on a stream with no documents
+raise `YAMLError`. `remove_document(document=-1)` accepts positive and
+negative indices. An out-of-range index on a nonempty stream raises
+`IndexError`. Both document operations reparse and resolve the whole result
+and check the other documents before committing.
+
+Document removal keeps adjacent standalone comments, and removes the
+selected document's directives and content. It can retain or insert `...`
+to protect the preceding block scalar or a following implicit document.
+An ASCII start marker can keep a BOM-less UTF-16 or UTF-32 stream
+recognizable when its new first token starts with a non-ASCII character.
+Appending to an unterminated line adds a line break. If that would change
+a block scalar, the operation raises `YAMLError` and preserves the input.
 
 ### Commit several operations together
 
@@ -287,8 +400,9 @@ is written automatically. Synchronize access yourself across threads.
 | `iter_load(data)` | Iterator of values | Resolves each document on demand. Later errors surface as iteration proceeds. |
 | `load_all(data)` | List of values | Resets anchors at each document. The expansion budget spans the stream. |
 | `audit(data)` | List of warnings | Flags unquoted legacy boolean words, including keys. Coordinates start at one. |
+| `audit_compat(data, checks=None)` | List of `CompatWarning` | Finds selected YAML 1.1 scalar spellings and merge keys. |
 
-Pass an existing `Stream` to `events`, `audit`, `load`, `iter_load` or `load_all`
+Pass an existing `Stream` to `events`, `audit`, `audit_compat`, `load`, `iter_load` or `load_all`
 to reuse its syntax. Iterators use the snapshot present when iteration starts.
 Each load builds fresh Python values with its own options and resource budget.
 Changing a returned list or dictionary cannot edit the source. For a single
@@ -341,12 +455,29 @@ assert yaml.load(text) == value
 `dump` returns text with a final LF. Flow style is the default. Block style
 uses a positive integer `indent` for values nested below mapping keys.
 Compact sequences have a dash and a space before each item. Empty
-collections use `[]` and `{}`. Multiline strings use double-quoted escapes.
+collections use `[]` and `{}`. Multiline strings use double-quoted escapes by default.
 Legacy boolean words and numeric-looking strings are quoted. Tuple and
 frozen mapping keys can be emitted as explicit keys. The default preserves
 mapping order. `sort_keys=True` sorts recursively, grouping mixed keys by
 Python type name. New serialization expands repeated references and does
 not carry source anchors or comments.
+
+```python
+import justyaml as yaml
+
+steps = {"run": "echo ready\necho done", "note": "  keep this indent\n"}
+text = yaml.dump(steps, style="block", multiline="block")
+assert text == "run: |-\n  echo ready\n  echo done\nnote: |2\n    keep this indent\n"
+assert yaml.load(text) == steps
+```
+
+Set `multiline="block"` with `style="block"` to write printable multiline
+strings as literal scalars. `|-` strips the final break, `|` keeps one, and
+`|+` preserves additional or blank-only lines. A leading space or blank
+line may require an explicit indentation digit such as `|2`. YAML permits
+one digit, so that step is capped at nine for these literals. Flow style,
+mapping keys and text that needs control-character escapes keep their
+quoted spelling. CR, tab and nonprintable characters use escapes.
 
 ## Resource limits
 
@@ -383,6 +514,10 @@ converting keys to strings, dates and non-finite values to text, and multiple
 documents to a list. It reports key collisions during JSON conversion. The
 event view shows JustYAML syntax before those conversions. Differences are
 computed in Python so JavaScript cannot round long integer identifiers.
+The **Types** example compares dates, timestamps and binary data. The table
+and detail view retain `date`, `datetime` and `bytes` labels even when the
+projected strings match. Binary data uses Base64. A path ending in `(key)`
+identifies a difference in the mapping key itself.
 
 Select **Workflow** and **Preview quotes** to see the proposed line changes.
 **Apply quotes** updates the input and runs both parsers again. **Undo quotes**
@@ -407,6 +542,25 @@ Each side includes up to 4,096 characters of JSON spelling. A flag identifies
 shortened values. If the browser denies clipboard access the report opens
 with its text selected for manual copying.
 
+Use `Tab` to insert two spaces or indent a selection and `Shift+Tab` to
+unindent. `Enter` carries leading spaces forward. `Esc` followed by `Tab`
+or `Shift+Tab` moves focus out of the editor. The header button cycles
+through system, dark and light themes. The browser stores only the theme
+preference in local storage, when available.
+
+**Share** compresses the editor text with raw DEFLATE and copies a Base64URL
+fragment beginning with `#s=`. The hosted build includes the site URL. The
+offline build copies just the fragment so it does not expose a local file
+path. Append the fragment to the URL of another copy of `JustYAML.html`
+to restore the text and run both parsers. Shared text uses LF, regardless
+of the input file's encoding. Links are limited to 8,192 characters, and
+decompression stops at the editor limit. A browser without the required
+compression support can still download the source.
+
+Anyone with the URL can read its contents. Do not share secrets. The
+fragment can remain in browser history or on the clipboard. Sharing
+requires no network request.
+
 Run again with `Ctrl+Enter` or `Cmd+Enter` after an edit. The download icons
 save the current JustYAML JSON projection and event stream as UTF-8. The
 browser can display a compound key as JSON text and a non-finite float as
@@ -427,6 +581,11 @@ differential test and byte comparisons of the three original CLI modes.
 site packages disabled. It checks JSON reports, exit status, the absence
 of partial output on errors and the bytes produced by `--quote` against
 the pinned inputs.
+
+`python -I -S scripts/check_wave2.py` checks the wheel's compatibility
+audit, literal scalar round trips, document edits and recursive CLI scans.
+It also reloads the formatted output of every accepted fixture under
+three formatting configurations and compares types as well as values.
 
 After the fixture step, run `python scripts/check_edits.py` to compare raw and
 parsed reads and check quoting, one individual edit per eligible file and
@@ -488,3 +647,14 @@ The script collects coverage, test counts, C901 scores, call counts, traced peak
 and artifact sizes. It times three pairs in forward, reverse and forward
 order with a fixed hash seed, retains the raw samples and compares workflow
 digests. It executes Python code from both trees. Use only trusted checkouts.
+The block and flow serialization measurements use the value produced by
+loading the same 4,000-byte service list. Each measurement times nine
+batches of 15 calls. Parsing and round-trip checks run outside the timer.
+
+Run `python scripts/bench_editor.py` after building the offline page to
+measure the editor separately. Chromium inserts one character per frame
+for 36 frames at the end of each of six buffers. The script reports the
+median, 95th percentile and maximum intervals in milliseconds. It counts
+an interval over 1.5 times the local idle median as slow. These measurements
+depend on the display and scheduler. The script also checks the inserted
+text, highlighting, update count and reuse of line numbers.

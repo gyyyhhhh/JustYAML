@@ -1,176 +1,129 @@
 # JustYAML
 
-**YAML 1.2 Core parser, source-preserving editor, and YAML 1.1 footgun auditor — pure Python, zero dependencies.**
+Read YAML 1.2 Core values, audit YAML 1.1 compatibility and edit configuration files without rewriting untouched lines. JustYAML runs on Python 3.10+ with **zero runtime dependencies**.
 
-[![Release Gate](https://github.com/gyyyhhhh/JustYAML/actions/workflows/release-gate.yml/badge.svg)](https://github.com/gyyyhhhh/JustYAML/actions/workflows/release-gate.yml)
-[![YAML 1.2 Suite](https://img.shields.io/badge/yaml--test--suite-402%2F402-161614)](FINAL_VERIFICATION_REPORT.md)
-[![Coverage](https://img.shields.io/badge/coverage-100%25%20branch-1d7a4c)](FINAL_VERIFICATION_REPORT.md)
+[![YAML test suite](https://img.shields.io/badge/yaml--test--suite-402%2F402-161614)](FINAL_VERIFICATION_REPORT.md)
+[![Branch coverage](https://img.shields.io/badge/coverage-100%25%20branch-1d7a4c)](FINAL_VERIFICATION_REPORT.md)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-161614)](pyproject.toml)
-[![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.15-161614)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-55544d)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-55544d)](LICENSE)
 
-[**Live Playground (WASM)**](https://gyyyhhhh.github.io/JustYAML/) · [**Usage & Trade-offs**](docs/TRADE_OFFS.md) · [**Verification Report**](FINAL_VERIFICATION_REPORT.md) · [**v0.1.0 Release & Offline HTML**](https://github.com/gyyyhhhh/JustYAML/releases/latest)
+[Guide and trade-offs](docs/TRADE_OFFS.md) · [Verification report](FINAL_VERIFICATION_REPORT.md) · [Published playground](https://gyyyhhhh.github.io/JustYAML/) · [Published releases](https://github.com/gyyyhhhh/JustYAML/releases)
 
----
+> **Wave 2 is a local build.** Its package metadata stays at `0.1.0` under the frozen release contract. The published `v0.1.0` tag identifies the earlier `fb5445d` baseline. Use this checkout or its bundled wheel and HTML for the features below.
 
-<p align="center">
-  <a href="https://gyyyhhhh.github.io/JustYAML/">
-    <img src="docs/assets/playground.png" alt="JustYAML vs PyYAML interactive playground comparing YAML 1.2 Core and YAML 1.1 SafeLoader" width="100%">
-  </a>
-</p>
+![JustYAML Playground showing the three paths where PyYAML reads NO, yes and on as booleans](docs/assets/playground.png)
 
-<p align="center">
-  <em>Compare JustYAML and PyYAML locally in your browser — <a href="https://gyyyhhhh.github.io/JustYAML/">open the live playground</a> or download the single-file offline <code>JustYAML.html</code> from <a href="https://github.com/gyyyhhhh/JustYAML/releases/latest">Releases</a>.</em>
-</p>
+## Try it
 
-## Why JustYAML
+Open `output/JustYAML.html` from the delivery archive. The comparison runs offline in a browser worker. The **Types** example shows why a date and a string can look identical in JSON. Select a path to inspect the original types or copy the differences as Markdown or JSON.
 
-Most Python YAML pipelines still silently inherit **YAML 1.1** edge cases and lose formatting whenever a config file is edited programmatically:
+To use the library, install from this directory in a fresh virtual environment. If the published build is already installed, use `--force-reinstall` because both builds have the same version number.
 
-- **`NO`, `yes`, `on`, `off` become booleans** under `PyYAML`'s `SafeLoader` (the classic *Norway problem* and GitHub Actions `on:` key bug).
-- **Duplicate mapping keys are silently overwritten** instead of rejected.
-- **Editing a single value rewrites the whole file**, stripping comments, quotes, key order, BOMs, and CRLF line endings.
-- **Unbounded alias graphs** can expand exponentially in memory (*Billion Laughs*).
+```sh
+python -m pip install --no-deps .
+```
 
-JustYAML implements the **YAML 1.2.2 Core schema** clean-room in pure Python with zero runtime dependencies:
+The archive also includes a wheel for offline installation.
+
+```sh
+python -m pip install --no-index --no-deps dist/justyaml-0.1.0-py3-none-any.whl
+```
+
+## Find values that change meaning
 
 ```python
 import justyaml as yaml
 
-source = b"\xef\xbb\xbf# GitHub Actions\r\non: [push, pull_request]\r\nenv:\r\n  COUNTRY: NO  # keep comment\r\n"
+source = "country: NO\nmode: 0644\nduration: 1:30\ndate: 2026-01-01\n"
+assert yaml.load(source)["country"] == "NO"
+assert [(w.kind, w.line) for w in yaml.audit_compat(source)] == [
+    ("legacy_boolean", 1),
+    ("legacy_octal", 2),
+    ("sexagesimal", 3),
+    ("implicit_timestamp", 4),
+]
+assert yaml.audit_compat("<<: {port: 80}")[0].kind == "merge_key"
+```
 
-# 1. Safe YAML 1.2 Core loading — 'on' and 'NO' stay strings, duplicate keys raise
-data = yaml.load(source)
-assert data["on"] == ["push", "pull_request"]
-assert data["env"]["COUNTRY"] == "NO"
+For a focused report, pass `checks={"legacy_octal", "implicit_timestamp"}`. The original `audit()` and `--quote` cover ambiguous boolean words only. Review numeric, date and merge findings against the intended consumer.
 
-# 2. Byte-exact edits — comments, quotes, BOM, UTF-8/16/32 and CRLF survive untouched
-tree = yaml.parse(source, validate=True)
+## Edit an existing file
+
+```python
+import justyaml as yaml
+
+raw = b"# service\r\nserver:\r\n    port: 80  # public\r\n    timeout: 4.0\r\n"
+tree = yaml.parse(raw, validate=True)
+assert type(tree.get(("server", "timeout"), preserve_floats=True)) is float
+
 with tree.transaction() as draft:
-    draft.set(("env", "COUNTRY"), "SE")
-    draft.add(("env", "TIMEOUT"), 30)
-    draft.quote_legacy_booleans()
+    draft.set(("server", "port"), 443)
+    draft.add(("server", "tls"), {"cert": "a.pem"}, style="block")
 
 assert tree.render() == (
-    b'\xef\xbb\xbf# GitHub Actions\r\n"on": [push, pull_request]\r\n'
-    b"env:\r\n  COUNTRY: SE  # keep comment\r\n  TIMEOUT: 30\r\n"
+    raw.replace(b"80", b"443") + b"    tls:\r\n        cert: a.pem\r\n"
 )
 ```
 
-## Comparison
+`add` and `replace` infer the surrounding indentation or accept an explicit `indent`. Use `set_many` to replace independent scalars with one reparse. A failed edit leaves the current snapshot intact. Byte input retains its UTF-8, UTF-16 or UTF-32 encoding, byte order mark and surrounding line endings.
 
-| Capability | JustYAML 0.1.0 | PyYAML (`SafeLoader`) | `ruamel.yaml` (pure) |
-| --- | --- | --- | --- |
-| YAML 1.2 Core (`NO`, `on`, `yes` stay strings) | Yes | No (YAML 1.1) | Partial (1.2 + compat) |
-| Rejects duplicate keys by default | Yes (`DuplicateKeyError`) | No (silent overwrite) | Yes |
-| Byte-exact edits preserving comments, BOM & CRLF | Yes (atomic splice) | No | Round-trip rewrite |
-| Bounded alias expansion (Billion Laughs) | Yes (`< 1 ms` rejection) | No | No |
-| Runtime dependencies | **0** (stdlib only) | 0 (or C `libyaml`) | 1 (`ruamel.yaml.clib` opt.) |
-| Pure-Python 4 KB config load (local median) | **1.36 ms** (`1.27 ms` paired) | 8.57 ms (6.3× slower) | 13.97 ms (10.2× slower) |
-| `yaml-test-suite` (`data-2022-01-17`) | **402 / 402** | Partial (1.1) | Partial |
-
-> **Honest trade-offs:** JustYAML is pure Python. For multi-megabyte batch loads where YAML 1.1 semantics are acceptable, a compiled C binding such as PyYAML's `CSafeLoader` will be faster. If an existing pipeline depends on YAML 1.1 `<<` merge keys or unquoted `yes`/`no` booleans, stay on PyYAML or audit first with `python -m justyaml`. See [docs/TRADE_OFFS.md](docs/TRADE_OFFS.md).
-
-## Installation
-
-Requires **Python 3.10+** with zero third-party dependencies.
-
-Install directly from GitHub:
-
-```bash
-pip install "git+https://github.com/gyyyhhhh/JustYAML.git@v0.1.0"
-```
-
-Or download the pure-Python wheel from the [latest Release](https://github.com/gyyyhhhh/JustYAML/releases/latest):
-
-```bash
-pip install justyaml-0.1.0-py3-none-any.whl
-```
-
-## Quickstart
-
-### 1. Safe loading & low-memory streaming
+## Work with multiple documents
 
 ```python
 import justyaml as yaml
 
-doc = yaml.load("port: 8080\nregion: NO\n")          # {'port': 8080, 'region': 'NO'}
-docs = yaml.load_all("---\na: 1\n---\nb: 2\n")       # [{'a': 1}, {'b': 2}]
+tree = yaml.parse("# deployment\n")
+tree.append_document({"name": "api"})
+tree.append_document({"name": "worker"})
+assert [item["name"] for item in yaml.iter_load(tree)] == ["api", "worker"]
+tree.remove_document(0)
+assert yaml.load(tree) == {"name": "worker"}
 
-# Stream large multi-document files without holding previous documents in memory
-# (91.9% lower peak Python allocations on 5,000 documents: 256 KiB vs 3.16 MiB)
-for item in yaml.iter_load(b"---\njob: build\n---\njob: test\n"):
-    print(item["job"])
+text = yaml.dump({"run": "build\ntest\n"}, style="block", multiline="block")
+assert text == "run: |\n  build\n  test\n"
 ```
 
-### 2. Source-preserving edits, block output & transactions
+For a single read of many documents, `iter_load(raw)` resolves each document on demand. The input buffer stays in memory. Choose `events` to inspect anchors, tags and scalar styles. Choose `load_all` when all values are needed together.
 
-```python
-import justyaml as yaml
+## Use the CLI
 
-tree = yaml.parse("service:\n  port: 80  # public\n  debug: false\n", validate=True)
-
-# Fast targeted reads without resolving the whole document
-assert tree.exists(("service", "port"))
-assert tree.get(("service", "port")) == 80
-
-# Atomic batch edits, block-style insertion, in-place replace & key rename
-with tree.transaction() as draft:
-    draft.set(("service", "port"), 443)
-    draft.add(("service", "limits"), {"retries": 3, "timeout": 30}, style="block")
-    draft.rename(("service", "debug"), "verbose")
-    draft.replace(("service", "verbose"), True)
-
-# Emit flow or readable block YAML with strict output & cycle budgets
-print(yaml.dump({"on": ["push"], "retries": 3}, style="block"))
-```
-
-Every edit reparses and validates before committing — any type conflict, duplicate key, dangling alias, or size-limit overflow rolls back atomically and leaves the original bytes intact.
-
-### 3. CLI: audit, diff, quote & convert
-
-Zero setup — run directly with `python -m justyaml`:
-
-```bash
-# Audit workflows or directories for YAML 1.1 boolean traps (exit 0 clean, 1 findings, 2 error)
-python -m justyaml .github/workflows/*.yml
-
-# Machine-readable JSON report for CI pipelines
-python -m justyaml --json workflow.yml
-
-# Preview unified diff before quoting ambiguous words
-python -m justyaml --diff workflow.yml
-
-# Atomically quote ambiguous words in place (preserves encoding, BOM & line endings)
+```sh
+python -m justyaml --compat --json .github/workflows manifests
+python -m justyaml --quote --diff workflow.yml
 python -m justyaml --quote --in-place workflow.yml
-
-# Validate YAML 1.2 Core, emit official parser events, or convert safely to JSON
 python -m justyaml --validate config.yml
 python -m justyaml --events config.yml
 python -m justyaml --to-json config.yml
+python -m justyaml --format --indent 4 --multiline block --sort-keys config.json
 ```
 
-## Verification & Numbers
+Audit, validation, diff and in-place quoting accept directories. Scans visit regular `.yml` and `.yaml` files in lexical order, include `.github` and skip nested `.git` directories and links. With no path the CLI reads stdin. Exit statuses are `0` for success, `1` for findings or a pending diff and `2` for errors.
 
-All gates are reproducible from a clean checkout with pinned upstream inputs and read-only digest verification:
+`--format` writes a fresh UTF-8 block stream. It expands aliases and discards comments. For a small change where source details matter, use the editing API or preview a quote diff. The [guide](docs/TRADE_OFFS.md) explains document boundaries, duplicate keys, resource limits and Python's numeric key collisions.
 
-```bash
+## Build and verify
+
+With the tools in `oracle/requirements.txt`, Ruff, Git Bash or Bash, and Chromium installed, run the frozen gate. It verifies the pinned inputs and builds the wheel, source distribution, `web/dist/` site and standalone HTML.
+
+```sh
 sha256sum -c oracle/FROZEN_SHA256.txt && bash oracle/verify_all.sh
+bash scripts/verify_extended.sh ../trusted-baseline
 ```
 
-| Verification Gate | Result |
-| --- | --- |
-| `yaml-test-suite` (`data-2022-01-17`) | **402 / 402** (308 event streams, 279 JSON refs, 94 rejections) |
-| Unit & contract suite (`pytest`) | **775 passed, 0 skipped** — **1,773 stmts / 684 branches = 100.00% coverage** (0 excluded) |
-| Static typing & complexity | `mypy --strict` across all 14 modules; `ruff` format, lint & `C901 ≤ 7` clean |
-| Real-world byte-exact round-trip | **1,161 / 1,161** configs (GitHub Actions, Kubernetes, Docker Compose, Home Assistant) |
-| Corpus mutation & structural edits | **49,144** scalar edits, **25,490 × 2** add/remove cycles, **164,614** replace/rename trials, **10,000** transactions |
-| Seeded fuzzing & DoS bounds | **3,000,000** fuzz inputs (0 crashes, unhandled errors, or hangs); Billion Laughs **0.59 ms** (`< 5 ms` ceiling) |
-| Typed value round-trips | **114,344 × 2** (flow & block), covering all **1,112,064** Unicode scalar values |
-| Interpreter matrix | Verified on CPython **3.10, 3.11, 3.12, 3.13, 3.14, 3.15 & 3.15t (free-threaded)** + **Pyodide WASM** |
-| Offline browser playground | Chromium `1440×900`, `390×844` & 19 viewport widths (`320–1920 px`), **0 external requests, 0 console errors** |
+The second command adds full edit checks and differential tests against a trusted prior checkout. Omit the path to run without a comparison. Both builds execute local Python code.
 
-Full methodology, raw measurements, caveats, and artifact SHA-256 digests are recorded in [FINAL_VERIFICATION_REPORT.md](FINAL_VERIFICATION_REPORT.md).
+| Check | Wave 2 result |
+| --- | --- |
+| Official YAML test suite | 402 / 402, including 94 rejected inputs |
+| Python tests | 900 passed, 0 skipped, 100% statement and branch coverage |
+| Static checks | 19 typed modules, strict mypy and Ruff, complexity ≤ 6 in `src` and `web` |
+| Source preservation | 1,161 / 1,161 distinct nonempty configurations round-trip byte for byte |
+| Compatibility with `fb5445d` | 86,593 comparison cases and 4,779 CLI comparisons, zero mismatches |
+| Direct and streaming reads | 91,593 paired cases, including 5,000 additional streams and checks of output before an error |
+| New features | 16,000 literal round trips, 4,491 format round trips and 1,000 audit cases |
+| Browser | Eight examples, 19 widths in light and dark, offline Pyodide and a locally served Pages build |
+
+The [verification report](FINAL_VERIFICATION_REPORT.md) includes the paired performance measurements, test conditions, remaining limits and rebuild instructions.
 
 ## License
 
