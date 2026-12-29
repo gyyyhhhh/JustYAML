@@ -60,6 +60,8 @@
     guide: byId("guide"),
     notices: byId("notices"),
     help: byId("help"),
+    share: byId("share"),
+    theme: byId("theme"),
     licenses: byId("licenses"),
     toast: byId("toast"),
     runtime: byId("runtime")
@@ -69,6 +71,7 @@
     "Booleans": "# Shipping preferences\ncountry: NO\nexpress: yes\ntracking: on\n\n# Explicit types\ninsured: true\nquantity: 2\nregion: \"NO\"",
     "Workflow": "name: Build\non: [push, pull_request]  # Triggers\nenv:\n  COUNTRY: NO  # Norway\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ready",
     "Numbers": "permissions: 0644\noctal: 0o644\nhex: 0x1F\nscale: 1e3\nratio: 0.75",
+    "Types": "# Same text, different types\nreleased: 2026-01-01\nstarts: 2026-01-01T09:30:00Z\npayload: !!binary SGVsbG8=\n\n# Quoted dates stay strings\nlabel: \"2026-01-01\"",
     "Aliases": "defaults: &settings\n  retries: 3\n  debug: off\n\nworker: *settings\nscheduler: *settings",
     "Duplicate keys": "server:\n  host: localhost\n  port: 8080\n  port: 3000",
     "Block text": "summary: >-\n  This folds into\n  one line.\n\nnotes: |\n  Keep these\n  lines separate.\n",
@@ -108,6 +111,34 @@
     ui.toast.textContent = message;
     clearTimeout(app.toastTimer);
     app.toastTimer = setTimeout(() => { ui.toast.hidden = true; }, 2400);
+  }
+
+  function setupTheme() {
+    const key = "justyaml-theme";
+    const system = matchMedia("(prefers-color-scheme: dark)");
+    const options = system.matches ? ["system", "light", "dark"] : ["system", "dark", "light"];
+    let current = "system";
+    try {
+      const stored = localStorage.getItem(key);
+      if (options.includes(stored)) current = stored;
+    } catch { /* Local storage may be unavailable for file URLs. */ }
+    function apply() {
+      const root = document.documentElement;
+      root.dataset.theme = current;
+      root.dataset.palette = current === "system" ? (system.matches ? "dark" : "light") : current;
+      const next = options[(options.indexOf(current) + 1) % options.length];
+      ui.theme.title = "Theme: " + current + ". Switch to " + next;
+      ui.theme.setAttribute("aria-label", ui.theme.title);
+      ui.theme.querySelector("use").setAttribute("href", "#" + current + "-icon");
+    }
+    ui.theme.onclick = () => {
+      current = options[(options.indexOf(current) + 1) % options.length];
+      apply();
+      notify("Theme: " + current);
+      try { localStorage.setItem(key, current); } catch { /* Session only. */ }
+    };
+    system.addEventListener("change", apply);
+    apply();
   }
 
   function setExports(current) {
@@ -198,6 +229,7 @@
   }
 
   function runComparison(inputFile = app.file) {
+    editor.paint();
     if (!app.started) return startWorker();
     if (ui.status.dataset.state === "running") {
       app.rerun = true;
@@ -217,14 +249,17 @@
   function markDirty() {
     const changed = app.last !== null && ui.source.value !== app.last;
     const current = !changed && ui.status.dataset.state === "ready";
-    setExports(current);
-    ui.preview.hidden = !current || !app.quote;
-    ui.undo.hidden = !current || !app.undo;
-    ui.inspector.hidden = !current || !app.issues.length;
-    ui.dirty.hidden = !changed;
-    ui.docState.textContent = changed ? "Previous run" : "";
+    if (!changed || ui.dirty.hidden) {
+      setExports(current);
+      ui.preview.hidden = !current || !app.quote;
+      ui.undo.hidden = !current || !app.undo;
+      ui.inspector.hidden = !current || !app.issues.length;
+      ui.dirty.hidden = !changed;
+      ui.docState.textContent = changed ? "Previous run" : "";
+    }
     for (const button of ui.examples.children) {
-      button.setAttribute("aria-pressed", String(SNIPPETS[button.textContent] === ui.source.value));
+      const selected = String(SNIPPETS[button.textContent] === ui.source.value);
+      if (button.getAttribute("aria-pressed") !== selected) button.setAttribute("aria-pressed", selected);
     }
   }
 
@@ -238,140 +273,47 @@
   }
 
   // The editor is an overlay. Keep every code unit, including tabs and BOMs.
-  function createPainter(container, text) {
+  function createPainter(container, text, start = 0) {
     const parts = document.createDocumentFragment();
-    let offset = 0;
+    let offset = start;
+    if (offset) parts.append(token(text.slice(0, offset), "offscreen"));
     return {
       span(start, end, css) {
         if (start > offset) parts.append(text.slice(offset, start));
         parts.append(token(text.slice(start, end), css));
         offset = end;
       },
-      finish() {
-        parts.append(text.slice(offset));
+      finish(end = text.length) {
+        parts.append(text.slice(offset, end));
+        if (end < text.length) parts.append(token(text.slice(end), "offscreen"));
         container.replaceChildren(parts);
       }
     };
   }
 
-  function colorJSON(container, text, marked) {
+  function colorJSON(container, text, marked, markedKeys) {
     const renderer = createPainter(container, text);
     let index = 0;
+    let keyIndex = 0;
     for (const {index: start, 0: word} of text.matchAll(JSON_TOKENS)) {
       const end = start + word.length;
       const isKey = text[end] === ":";
       let css = isKey ? "key" : word[0] === '"' ? "str" : /^[-\d]/.test(word) ? "num" : "bool";
       // Python's JSON encoder visits scalar values in this order, skipping keys.
-      if (!isKey && marked.has(index++)) css += " mark";
+      if (isKey ? markedKeys.has(keyIndex++) : marked.has(index++)) css += " mark";
       renderer.span(start, end, css);
-    }
-    renderer.finish();
-  }
-
-  function yamlWordClass(word, isKey) {
-    if (word[0] === "&") return "anchor";
-    if (word[0] === "*") return "alias";
-    if (word[0] === "!") return "tag";
-    if (isKey) return "key";
-    if (/^(?:true|false|null|~)$/i.test(word)) return "bool";
-    if (/^(?:0x[\da-fA-F]+|0o[0-7]+|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[-+]?\.(?:inf|nan))$/i.test(word)) {
-      return "num";
-    }
-    return "str";
-  }
-
-  function scanQuotedEnd(line, at, state) {
-    if (!state.quote) state.quote = line[at++];
-    while (at < line.length) {
-      const ch = line[at++];
-      if (ch === "\\" && state.quote === '"') {
-        if (at < line.length) at++;
-      } else if (ch === state.quote) {
-        if (ch === "'" && line[at] === "'") at++;
-        else {
-          state.quote = "";
-          break;
-        }
-      }
-    }
-    return at;
-  }
-
-  function highlightYamlLine(line, base, state, renderer) {
-    let i = Number(line.startsWith("\uFEFF"));
-    const marker = !state.quote && /^(?:---|\.\.\.)(?=[ \t]|$)/.test(line.slice(i));
-    const indent = line.match(/^ */)[0].length;
-    if (state.block !== null && !marker && (line.trim() === "" || indent > state.block)) {
-      if (line.length) renderer.span(base, base + line.length, "str");
-      return;
-    }
-    state.block = null;
-    if (marker) {
-      renderer.span(base + i, base + i + 3, "doc");
-      i += 3;
-    }
-    while (i < line.length) {
-      const start = i;
-      const ch = line[i];
-      if (state.quote || ch === '"' || ch === "'") {
-        i = scanQuotedEnd(line, i, state);
-        renderer.span(base + start, base + i, line[i] === ":" ? "key" : "str");
-        continue;
-      }
-      if (ch === "#" && (!i || /[ \t\uFEFF]/.test(line[i - 1]))) {
-        renderer.span(base + i, base + line.length, "comment");
-        break;
-      }
-      if (" \t[]{},:".includes(ch) || ("-?".includes(ch) && /[ \t]/.test(line[i + 1]))) {
-        i++;
-        continue;
-      }
-      const verbatim = line.startsWith("!<", i) ? line.indexOf(">", i + 2) : -1;
-      if (verbatim !== -1) {
-        i = verbatim + 1;
-      } else {
-        while (i < line.length && !" \t[]{},".includes(line[i])) {
-          if (line[i] === ":" && (i + 1 === line.length || " \t[]{},".includes(line[i + 1]))) break;
-          i++;
-        }
-      }
-      const word = line.slice(start, i);
-      let after = i;
-      while (line[after] === " " || line[after] === "\t") after++;
-      let css = yamlWordClass(word, line[after] === ":");
-      if (/^[|>](?:[+-][1-9]?|[1-9][+-]?)?$/.test(word) && (after === line.length || line[after] === "#")) {
-        css = "block-head";
-        const prefix = line.slice(0, start);
-        state.block = prefix.trim() === "" ? indent - 1 : indent;
-        if (prefix.includes(":")) state.block = prefix.match(/^ *(?:- +)*/)[0].length;
-      }
-      renderer.span(base + start, base + i, css);
-    }
-  }
-
-  function colorYAML(container, text) {
-    const renderer = createPainter(container, text);
-    const state = {quote: "", block: null};
-    let base = 0;
-    for (const line of text.split("\n")) {
-      highlightYamlLine(line, base, state, renderer);
-      base += line.length + 1;
     }
     renderer.finish();
   }
 
   /* ── Editor Painting & Source Location Navigation ──────────────────── */
 
-  function syncScroll() {
-    ui.lines.scrollTop = ui.paint.scrollTop = ui.source.scrollTop;
-    ui.paint.scrollLeft = ui.source.scrollLeft;
-  }
-
   function updateCursor() {
     const before = ui.source.value.slice(0, ui.source.selectionStart);
     const line = before.split("\n").length;
     const prefix = before.slice(before.lastIndexOf("\n") + 1).replace(/^\uFEFF/, "");
-    ui.cursor.textContent = "Ln " + line + ", Col " + (Array.from(prefix).length + 1);
+    const label = "Ln " + line + ", Col " + (Array.from(prefix).length + 1);
+    if (ui.cursor.textContent !== label) ui.cursor.textContent = label;
   }
 
   function describeIssue() {
@@ -419,26 +361,25 @@
     ui.source.setSelectionRange(start, start + length);
     const height = parseFloat(getComputedStyle(ui.source).lineHeight);
     ui.source.scrollTop = (line - 0.5) * height - ui.source.clientHeight / 2;
-    syncScroll();
+    editor.paint();
     revealColumn(start);
-    syncScroll();
+    editor.syncScroll();
     updateCursor();
     ui.source.scrollIntoView({block: "nearest"});
   }
 
-  function paintEditor() {
+  function paintEditor(deferred = false) {
     app.revision++;
     const text = ui.source.value;
-    colorYAML(ui.paint, text + "\n");
-    const count = text.split("\n").length;
-    ui.lines.textContent = Array.from({length: count}, (_, i) => i + 1).join("\n") + "\n";
+    sharing.edited();
+    if (deferred) editor.schedule();
+    else editor.reset();
     ui.size.textContent = app.file
       ? app.file.codec.toUpperCase() + " · " + app.file.bytes + " bytes"
       : ENCODER.encode(text).length + " bytes";
     ui.size.title = app.file ? app.file.name : "UTF-8 · LF";
     markDirty();
     updateCursor();
-    syncScroll();
   }
 
   /* ── Comparison Results & Reports ──────────────────────────────────── */
@@ -491,7 +432,9 @@
         const [text, kind] = value;
         const label = document.createElement("small");
         label.textContent = kind;
-        const css = {string: "str", boolean: "bool", number: "num"}[kind] || "";
+        const css = {
+          string: "str", boolean: "bool", number: "num", date: "tag", datetime: "tag", bytes: "tag"
+        }[kind] || "";
         cell.append(token(text, css), label);
       }
     }
@@ -510,7 +453,7 @@
     ]) {
       view.classList.toggle("error", Boolean(err));
       if (err) view.textContent = err;
-      else colorJSON(view, data[key], new Set(data[key + "Marks"]));
+      else colorJSON(view, data[key], new Set(data[key + "Marks"]), new Set(data[key + "KeyMarks"]));
       view.scrollTop = view.scrollLeft = 0;
     }
     ui.events.textContent = data.events;
@@ -526,9 +469,13 @@
 
   function loadExample(name) {
     app.active = name;
+    loadText(SNIPPETS[name]);
+  }
+
+  function loadText(text) {
     app.undo = null;
     app.file = null;
-    ui.source.value = SNIPPETS[name];
+    ui.source.value = text;
     ui.source.setSelectionRange(0, 0);
     ui.source.scrollTop = ui.source.scrollLeft = 0;
     paintEditor();
@@ -569,13 +516,14 @@
     return lines.join("\n") + "\n";
   }
 
-  async function copyText(text, content) {
+  async function copyText(text, content, title = "Copy report", success = "Copied to clipboard") {
     try {
       await navigator.clipboard.writeText(text);
-      notify("Copied to clipboard");
+      notify(success);
     } catch {
       if (!content) {
         content = ui.copyReport;
+        byId("copy-title").textContent = title;
         content.textContent = text;
         ui.copyManually.showModal();
         content.focus();
@@ -702,13 +650,12 @@
     if (app.file) notify("Manual edits will download as UTF-8 with LF line endings.");
     app.file = null;
     app.undo = null;
-    paintEditor();
+    paintEditor(true);
   });
-  ui.source.addEventListener("scroll", syncScroll);
   document.addEventListener("selectionchange", updateCursor);
 
   document.addEventListener("keydown", event => {
-    if (document.querySelector("dialog[open]")) return;
+    if (event.isComposing || document.querySelector("dialog[open]")) return;
     if (event.key === "F8" && !ui.inspector.hidden) {
       event.preventDefault();
       goToIssue(event.shiftKey ? -1 : 1);
@@ -768,6 +715,9 @@
   ui.downloadJson.onclick = () => downloadFile(app.result.justyaml + "\n", ".json", "application/json");
   ui.downloadEvents.onclick = () => downloadFile(app.result.events + "\n", ".events.txt", "text/plain");
 
+  const editor = setupEditor(ui, createPainter, notify);
+  const sharing = setupSharing(ui, app, loadText, copyText, notify);
+  setupTheme();
   loadExample(app.active);
-  startWorker();
+  sharing.restore().finally(startWorker);
 })();

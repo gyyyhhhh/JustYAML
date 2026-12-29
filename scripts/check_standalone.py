@@ -5,6 +5,7 @@ import os
 from base64 import b64encode
 from pathlib import Path
 
+from check_playground import check_keyboard, check_sharing, check_site, check_theme
 from playwright.sync_api import Browser, Page, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,7 @@ def check_examples(page: Page) -> None:
         "Booleans": {"country", "express", "tracking"},
         "Workflow": {"on", "true", "env.COUNTRY"},
         "Numbers": {"permissions", "octal", "scale"},
+        "Types": {"released", "starts", "payload"},
         "Aliases": {"defaults.debug", "worker.debug", "scheduler.debug"},
         "Duplicate keys": set(),
         "Block text": set(),
@@ -34,6 +36,17 @@ def check_examples(page: Page) -> None:
             # The quoted region is identical even though it has the same text as country.
             expect(page.locator("#justyaml .mark")).to_have_text(['"NO"', '"yes"', '"on"'])
             expect(page.locator("#pyyaml .mark")).to_have_text(["false", "true", "true"])
+        if name == "Types":
+            expect(page.locator("#changes tr td:last-child small")).to_have_text(
+                ["date", "datetime", "bytes"]
+            )
+            expect(page.locator("#justyaml .mark")).to_have_count(3)
+            expect(page.locator("#pyyaml .mark")).to_have_count(3)
+            for index, expected in enumerate(["date", "datetime", "bytes"]):
+                page.locator(".path-link").nth(index).click()
+                expect(page.locator("#left-type")).to_have_text("string")
+                expect(page.locator("#right-type")).to_have_text(expected)
+                page.keyboard.press("Escape")
         if name == "Duplicate keys":
             expect(page.locator("#justyaml")).to_contain_text("Duplicate")
             assert json.loads(page.locator("#pyyaml").inner_text())["server"]["port"] == 3000
@@ -272,6 +285,10 @@ def run_text(page: Page, text: str) -> None:
 
 
 def check_highlight(page: Page) -> None:
+    run_text(page, "items:\n  - 2026-01-01: on\n  - !!binary YQ==: value")
+    for side in ("justyaml", "pyyaml"):
+        expect(page.locator(f"#{side} .key.mark")).to_have_text(['"2026-01-01"', '"YQ=="'])
+    expect(page.locator("#pyyaml .bool.mark")).to_have_text("true")
     run_text(
         page,
         "\ufeff---\n# overview\nname: &n !!str foo#bar  # note\nref: *n\n"
@@ -432,12 +449,30 @@ def check_drop(page: Page) -> None:
 def check_widths(page: Page, width: int, height: int) -> None:
     # Check both sides of each breakpoint while the preview action is visible.
     expect(page.locator("#preview")).to_be_visible()
+    for theme in ("dark", "light"):
+        page.emulate_media(color_scheme=theme)
+        expect(page.locator("html")).to_have_attribute("data-palette", theme)
+        check_palette(page, height, theme)
+    page.set_viewport_size({"width": width, "height": height})
+
+
+def check_palette(page: Page, height: int, theme: str) -> None:
     for size in WIDTHS:
         page.set_viewport_size({"width": size, "height": height})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), size
-        assert page.locator(".engine:visible, .review .bar").evaluate_all(
-            "bars => bars.every(bar => bar.scrollWidth <= bar.clientWidth)"
-        ), size
+        assert page.locator(
+            ".brandbar,.titlebar,.toolbar,#examples,.engine:visible,.review .bar,.meta"
+        ).evaluate_all("bars => bars.every(bar => bar.scrollWidth <= bar.clientWidth)"), (
+            size,
+            theme,
+        )
+        assert page.locator("#examples button, #theme, #share, #run, #open-file").evaluate_all(
+            """controls => controls.every(el => {
+              const box = el.getBoundingClientRect();
+              const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+              return el.contains(top) && el.scrollWidth <= el.clientWidth;
+            })"""
+        ), (size, theme)
         assert page.locator("#inspector").evaluate("bar => bar.scrollWidth <= bar.clientWidth"), (
             size
         )
@@ -448,7 +483,8 @@ def check_widths(page: Page, width: int, height: int) -> None:
                     title.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(title).lineHeight));
             }"""
         ), size
-    page.set_viewport_size({"width": width, "height": height})
+        if size in (320, 390, 1440):
+            page.screenshot(path=ROOT / f"output/playwright/{theme}-{size}.png", full_page=True)
 
 
 def check_offline(browser: Browser, width: int, height: int) -> None:
@@ -475,6 +511,8 @@ def check_offline(browser: Browser, width: int, height: int) -> None:
         assert source["y"] + source["height"] <= left["y"]
     else:
         assert source["x"] + source["width"] <= left["x"]
+    page.mouse.move(0, 0)
+    check_widths(page, width, height)
     check_examples(page)
     check_editor(page)
     check_quotes(page, width)
@@ -483,14 +521,17 @@ def check_offline(browser: Browser, width: int, height: int) -> None:
     check_highlight(page)
     check_exports(page, width)
     check_drop(page)
-    check_widths(page, width, height)
+    check_theme(page)
+    check_keyboard(page)
+    check_sharing(page, HTML)
     page.close()
     assert not errors, errors
     print(
         f"Chromium {width}x{height} offline=ok examples=ok editor=ok dialogs=ok "
         f"layout=ok widths={len(WIDTHS)} download=ok quotes=ok undo=ok limits=ok "
         "locations=ok file_codecs=5 drop_codecs=5 highlight=ok compound_keys=ok "
-        "details=ok reports=ok clipboard_fallback=ok external=0 errors=0"
+        "types=ok reports=ok clipboard_fallback=ok details=ok themes=light+dark "
+        "keyboard=ok share=ok external=0 errors=0"
     )
 
 
@@ -507,5 +548,6 @@ if __name__ == "__main__":
         try:
             check_offline(chromium, 1440, 900)
             check_offline(chromium, 390, 844)
+            check_site(chromium, ROOT / "web/dist")
         finally:
             chromium.close()

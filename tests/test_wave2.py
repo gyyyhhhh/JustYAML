@@ -107,6 +107,19 @@ def test_timestamp_types_are_differences():
     assert data["justyamlMarks"] == data["pyyamlMarks"] == [0, 1]
 
 
+def test_playground_typed_keys_do_not_hide_value_differences():
+    browser = run_path(str(Path(__file__).resolve().parents[1] / "web/compare.py"))
+    data = json.loads(browser["compare"]("items:\n  - 2026-01-01: on\n  - !!binary YQ==: value"))
+    assert [row[0] for row in data["rows"]] == [
+        'items[0]["2026-01-01"] (key)',
+        'items[0]["2026-01-01"]',
+        'items[1]["YQ=="] (key)',
+    ]
+    assert [row[2][1] for row in data["rows"]] == ["date", "boolean", "bytes"]
+    assert data["justyamlKeyMarks"] == data["pyyamlKeyMarks"] == [1, 2]
+    assert data["justyamlMarks"] == data["pyyamlMarks"] == [0]
+
+
 def test_compatibility_audit_finds_yaml11_hazards():
     findings = justyaml.audit_compat("yes: 0644\nratio: 1:30\ndate: 2026-01-01\n<<: *defaults\n")
     assert [(item.kind, item.value) for item in findings] == [

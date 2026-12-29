@@ -7,9 +7,11 @@
 }
 
 :root {
+  color-scheme: light;
   --bg: #f8f7f4;
   --surface: #ffffff;
   --surface-2: #f4f3ee;
+  --inset: #fbfaf7;
   --surface-hover: #ecebe4;
   --border: #e4e3dc;
   --border-subtle: #eeede7;
@@ -17,7 +19,7 @@
 
   --ink: #161614;
   --ink-2: #55544d;
-  --ink-3: #807e76;
+  --ink-3: #68675f;
 
   --accent: #181816;
   --accent-hover: #2f2f2b;
@@ -39,6 +41,18 @@
   --diff-add-bg: #eefaf2;
   --diff-add-ink: #0f5c36;
 
+  --key: #1d3b60;
+  --string: #215c38;
+  --number: #9e4716;
+  --boolean: #8f2442;
+  --comment: #727167;
+  --anchor: #643391;
+  --tag: #92530a;
+  --doc: #17597a;
+  --doc-bg: #eef6fa;
+  --selection: rgba(22, 22, 20, 0.16);
+  --shortcut-bg: rgba(255, 255, 255, 0.12);
+
   --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
 
@@ -47,6 +61,49 @@
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+:root[data-palette="dark"] {
+  color-scheme: dark;
+  --bg: #171716;
+  --surface: #21211f;
+  --surface-2: #2d2d2a;
+  --inset: #262624;
+  --surface-hover: #363633;
+  --border: #41413d;
+  --border-subtle: #353532;
+  --border-strong: #65655b;
+  --ink: #f3f2ed;
+  --ink-2: #cbc9c1;
+  --ink-3: #aaa99e;
+  --accent: #eeede7;
+  --accent-hover: #ffffff;
+  --accent-fg: #1a1a18;
+  --ok: #83cca3;
+  --ok-soft: #213629;
+  --warn-ink: #efc686;
+  --warn-bg: #332b1f;
+  --warn-border: #614e32;
+  --mark-bg: #49391e;
+  --mark-line: #cc9851;
+  --err-ink: #ffaca1;
+  --err-bg: #3b2423;
+  --err-border: #6a3733;
+  --diff-del-bg: #382423;
+  --diff-del-ink: #f9aea5;
+  --diff-add-bg: #203428;
+  --diff-add-ink: #9cdcb2;
+  --key: #afcdea;
+  --string: #a6d9b1;
+  --number: #f5b78f;
+  --boolean: #f4aabb;
+  --comment: #aaa99e;
+  --anchor: #d1b5ed;
+  --tag: #edc284;
+  --doc: #a7d7e9;
+  --doc-bg: #283942;
+  --selection: rgba(236, 232, 216, 0.24);
+  --shortcut-bg: rgba(22, 22, 20, 0.1);
 }
 
 body,
@@ -203,7 +260,7 @@ footer,
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #b4690e;
+  background: var(--mark-line);
 }
 
 #status[data-state="ready"]::before {
@@ -227,11 +284,15 @@ footer,
   border-color: var(--border-strong);
 }
 
+#theme {
+  padding: 7px;
+}
+
 /* ── Title & Example Rail ────────────────────────────────────────────── */
 
 .titlebar {
   padding: 20px 0 12px;
-  gap: 12px;
+  gap: 8px;
 }
 
 .titlebar h1 {
@@ -262,14 +323,9 @@ footer,
   gap: 2px;
   padding: 3px;
   border-radius: 8px;
-  background: #ecebe4;
-  overflow-x: auto;
-  scrollbar-width: none;
+  background: var(--surface-hover);
+  flex-wrap: wrap;
   min-width: 0;
-}
-
-#examples::-webkit-scrollbar {
-  display: none;
 }
 
 #examples button {
@@ -283,7 +339,7 @@ footer,
 
 #examples button:hover {
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--surface-2);
 }
 
 #examples button[aria-pressed="true"] {
@@ -312,9 +368,9 @@ footer,
 }
 
 .primary kbd {
-  color: rgba(250, 249, 246, 0.78);
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--accent-fg);
+  background: var(--shortcut-bg);
+  border-color: var(--shortcut-bg);
   margin-left: 4px;
 }
 
@@ -430,7 +486,7 @@ textarea,
 }
 
 #lines {
-  background: #fbfaf7;
+  background: var(--inset);
   border-right: 1px solid var(--border-subtle);
   color: var(--ink-3);
   text-align: right;
@@ -465,6 +521,23 @@ textarea {
   overflow: hidden;
 }
 
+#paint .offscreen {
+  display: none;
+}
+
+#paint::before, #paint::after {
+  content: "";
+  display: block;
+}
+
+#paint::before {
+  height: var(--above, 0);
+}
+
+#paint::after {
+  height: var(--below, 0);
+}
+
 textarea {
   resize: none;
   background: transparent;
@@ -475,7 +548,11 @@ textarea {
 }
 
 textarea::selection {
-  background: rgba(22, 22, 20, 0.14);
+  background: var(--selection);
+}
+
+.editor:focus-within {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 #drop-zone.dragging::after {
@@ -485,7 +562,7 @@ textarea::selection {
   display: grid;
   place-items: center;
   pointer-events: none;
-  background: rgba(250, 249, 246, 0.94);
+  background: var(--inset);
   border: 1.5px dashed var(--ink);
   border-radius: 6px;
   color: var(--ink);
@@ -521,7 +598,7 @@ textarea::selection {
 }
 
 #inspector button:hover {
-  background: rgba(22, 22, 20, 0.06);
+  background: var(--selection);
 }
 
 #issue-kind {
@@ -550,16 +627,30 @@ textarea::selection {
 }
 
 .meta {
-  justify-content: space-between;
+  position: relative;
+  contain: strict;
+  height: 29px;
+  white-space: nowrap;
   padding: 6px 14px;
-  background: #fbfaf7;
+  background: var(--inset);
   color: var(--ink-3);
   border-top: 1px solid var(--border-subtle);
   font: 11.5px/16px var(--mono);
   flex: none;
 }
 
+/* Updating the cursor must not resize the flex column and reflow the textarea. */
+.meta span {
+  position: absolute;
+}
+
+#size {
+  right: 14px;
+}
+
 #dirty {
+  left: 50%;
+  transform: translateX(-50%);
   font: 550 11.5px var(--sans);
   color: var(--ink);
 }
@@ -622,7 +713,7 @@ textarea::selection {
 
 .engine {
   padding: 0 8px 0 15px;
-  background: #fbfaf7;
+  background: var(--inset);
   border-bottom: 1px solid var(--border-subtle);
   gap: 8px;
   height: 38px;
@@ -657,42 +748,42 @@ textarea::selection {
   overflow-wrap: anywhere;
 }
 
-/* Editorial Light Code Tokens */
+/* Shared code tokens */
 .key {
-  color: #1d3b60;
+  color: var(--key);
   font-weight: 500;
 }
 
 .str {
-  color: #215c38;
+  color: var(--string);
 }
 
 .num {
-  color: #9e4716;
+  color: var(--number);
 }
 
 .bool {
-  color: #8f2442;
+  color: var(--boolean);
 }
 
 .comment {
-  color: #848278;
+  color: var(--comment);
   font-style: italic;
 }
 
 .anchor,
 .alias {
-  color: #643391;
+  color: var(--anchor);
 }
 
 .tag {
-  color: #92530a;
+  color: var(--tag);
 }
 
 .doc,
 .block-head {
-  color: #17597a;
-  background: #eef6fa;
+  color: var(--doc);
+  background: var(--doc-bg);
   border-radius: 3px;
 }
 
@@ -776,7 +867,7 @@ table {
 }
 
 th {
-  background: #fbfaf7;
+  background: var(--inset);
   color: var(--ink-3);
   font-size: 11px;
   font-weight: 600;
@@ -803,8 +894,8 @@ td {
 
 td small {
   display: inline-block;
-  color: #66655d;
-  background: #f1f0ea;
+  color: var(--ink-2);
+  background: var(--surface-2);
   font: 500 10.5px/1.35 var(--sans);
   letter-spacing: 0.01em;
   padding: 1px 6px;
@@ -813,7 +904,7 @@ td small {
 }
 
 tbody tr:hover {
-  background: #faf9f6;
+  background: var(--inset);
 }
 
 .path-link {
@@ -1087,6 +1178,18 @@ dialog strong {
   }
 }
 
+@media (max-width: 560px), (min-width: 821px) and (max-width: 1000px) {
+  .meta:has(#dirty:not([hidden])) #size {
+    display: none;
+  }
+
+  #dirty {
+    left: auto;
+    right: 12px;
+    transform: none;
+  }
+}
+
 @media (max-width: 820px) {
   .wrap {
     width: calc(100% - 24px);
@@ -1162,14 +1265,40 @@ dialog strong {
 
   .meta {
     padding: 5px 12px;
+    height: 27px;
   }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 700px) {
+  main.wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    align-items: center;
+    column-gap: 7px;
+    padding-top: 12px;
+  }
+
+  .titlebar, .toolbar {
+    display: contents;
+  }
+
+  .titlebar .spacer {
+    display: none;
+  }
+
+  #run {
+    grid-area: 1 / 4;
+  }
+
+  #examples, .bench, .review, footer {
+    grid-column: 1 / -1;
+  }
+
   #examples {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
-    padding-right: 16px;
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    margin: 10px 0;
+    gap: 1px;
   }
 }
 
@@ -1201,7 +1330,7 @@ dialog strong {
 
   #examples button {
     font-size: 12px;
-    padding: 5px 8px;
+    padding: 4px 6px;
   }
 
   .primary {
@@ -1234,10 +1363,6 @@ dialog strong {
 
   #jump {
     font-size: 12px;
-  }
-
-  .meta:has(#dirty:not([hidden])) #size {
-    display: none;
   }
 
   #navigate {
@@ -1301,13 +1426,34 @@ dialog strong {
   }
 }
 
-@media (max-width: 400px) {
-  #open-file span {
+@media (max-width: 470px) {
+  .titlebar button span {
     display: none;
+  }
+
+  .brandbar, .titlebar {
+    gap: 6px;
+  }
+
+  .flat {
+    padding: 7px;
   }
 }
 
 @media (max-width: 370px) {
+  main.wrap {
+    column-gap: 5px;
+  }
+
+  .titlebar h1 {
+    font-size: 15px;
+  }
+
+  #examples button {
+    font-size: 11.5px;
+    padding: 5px 3px;
+  }
+
   .report-actions button {
     padding: 5px 6px;
     font-size: 11px;

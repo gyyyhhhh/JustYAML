@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <link rel="icon" href="data:,">
   <title>JustYAML · Parser playground</title>
   <link rel="stylesheet" href="style.css">
@@ -20,14 +20,18 @@
   <symbol id="diff" viewBox="0 0 24 24"><path d="M5 8h14l-3.5-3.5M19 16H5l3.5 3.5"/></symbol>
   <symbol id="previous" viewBox="0 0 24 24"><path d="m14.5 6.5-5.5 5.5 5.5 5.5"/></symbol>
   <symbol id="next" viewBox="0 0 24 24"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></symbol>
+  <symbol id="link-icon" viewBox="0 0 24 24"><path d="M10 13.5a4.5 4.5 0 0 0 6.8.5l3-3a4.6 4.6 0 0 0-6.5-6.5l-1.7 1.7M14 10.5a4.5 4.5 0 0 0-6.8-.5l-3 3a4.6 4.6 0 0 0 6.5 6.5l1.7-1.7"/></symbol>
+  <symbol id="system-icon" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 20.5h8M12 17v3.5"/></symbol>
+  <symbol id="light-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="dark-icon" viewBox="0 0 24 24"><path d="M20.5 14.5A9 9 0 0 1 9.5 3.4a9 9 0 1 0 11 11.1Z"/></symbol>
 </svg>
 
 <header>
   <div class="wrap brandbar">
     <div class="brand">
       <svg viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="7" fill="#161614"/>
-        <path d="m8.5 8.5 5.5 6.8v8.2M19.5 8.5l-5.5 6.8M19.5 18h4.5M19.5 22.5h4.5" stroke="#faf9f6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        <rect width="32" height="32" rx="7" fill="var(--accent)"/>
+        <path d="m8.5 8.5 5.5 6.8v8.2M19.5 8.5l-5.5 6.8M19.5 18h4.5M19.5 22.5h4.5" stroke="var(--accent-fg)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
       </svg>
       JustYAML
     </div>
@@ -35,6 +39,7 @@
     <span class="section">Playground</span>
     <div class="spacer"></div>
     <span id="status" data-state="loading" role="status">Loading Python</span>
+    <button id="theme" class="flat" aria-label="Change theme"><svg><use href="#system-icon"/></svg></button>
     <button id="help" class="flat" aria-label="Open guide"><svg><use href="#book"/></svg><span class="wide">Guide</span></button>
   </div>
 </header>
@@ -46,6 +51,7 @@
     <p><svg><use href="#lock"/></svg>Runs locally in your browser</p>
     <input id="file-input" type="file" accept=".yml,.yaml,text/yaml,application/yaml" hidden>
     <button id="open-file" class="flat" title="Open or drop a .yaml or .yml file" aria-label="Open local YAML file" disabled><svg><use href="#folder"/></svg><span>Open file</span></button>
+    <button id="share" class="flat" title="Copy a link containing the editor text. Keep secrets private." aria-label="Share YAML link"><svg><use href="#link-icon"/></svg><span>Share</span></button>
   </div>
 
   <div class="toolbar">
@@ -67,7 +73,7 @@
         <pre id="lines" aria-hidden="true"></pre>
         <div class="layer">
           <pre id="paint" aria-hidden="true"></pre>
-          <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="YAML input" maxlength="65536"></textarea>
+          <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="YAML input" aria-describedby="editor-keys" maxlength="65536"></textarea>
         </div>
       </div>
       <div id="inspector" role="group" aria-label="Source locations" hidden>
@@ -150,13 +156,16 @@
   <form method="dialog"><button aria-label="Close">×</button></form>
   <h2>Reading the comparison</h2>
   <p>Pick an example or paste YAML into the editor. Use <strong>Run</strong> or <kbd>Ctrl + Enter</kbd> after editing.</p>
+  <p id="editor-keys">Use <kbd>Tab</kbd> or <kbd>Shift + Tab</kbd> to indent or unindent. <kbd>Enter</kbd> carries the indentation forward. Press <kbd>Esc</kbd> then <kbd>Tab</kbd> to leave the editor.</p>
   <p>Drop a <code>.yaml</code> or <code>.yml</code> file onto the editor or choose <strong>Open file</strong>. Files can be up to 256 KiB. Downloads preserve the encoding and line endings of opened files when you apply or undo quotes. Manual typing or pasting switches the download to UTF-8 with LF line endings.</p>
   <p>JustYAML applies the YAML 1.2 Core schema. PyYAML’s SafeLoader also treats values such as <code>NO</code>, <code>on</code> and <code>yes</code> as booleans.</p>
   <p>Click the word below the editor to select it in the source. The arrows or <kbd>F8</kbd> and <kbd>Shift + F8</kbd> move between findings. Use <strong>Go to error</strong> to locate a JustYAML error.</p>
   <p>Use <strong>Preview quotes</strong> to protect strings that YAML 1.1 can read as booleans. This includes mapping keys and single letters such as <code>y</code> and <code>n</code>, even when these two parsers agree. You can undo the change until your next edit.</p>
-  <p>The JSON view converts mapping keys to strings and dates to text. Multiple documents appear as a list. The event stream shows tags, anchors, aliases and scalar styles before type resolution.</p>
+  <p>Try <strong>Types</strong> to see why matching JSON strings can still differ. PyYAML reads <code>2026-01-01</code> as a date. The table distinguishes dates, timestamps and bytes even when their text matches. The JSON view converts keys to strings and shows multiple documents as a list.</p>
+  <p>The event stream shows tags, anchors, aliases and scalar styles before type resolution.</p>
   <p>Select a path in the differences table to inspect both values. Copy the displayed differences as Markdown or JSON. The report includes up to 100 rows and flags shortened values. The download icons save the JustYAML JSON or events from the current run.</p>
-  <p>The playground limits input to 65,536 UTF-16 code units and bounds result size. Inputs stay in this tab and disappear on reload.</p>
+  <p><strong>Share</strong> puts the current editor text in the URL fragment. Anyone with the link can read it, including comments. Keep secrets out of links and browser history. In the offline file, copy the fragment after another local file’s URL to reopen it.</p>
+  <p>Input is limited to 65,536 UTF-16 code units. Use the theme button to switch between system, dark and light. Only the theme preference is stored in local storage.</p>
 </dialog>
 
 <dialog id="quote-dialog" aria-labelledby="quote-title" aria-describedby="quote-detail">
@@ -182,7 +191,7 @@
 <dialog id="copy-manually" aria-labelledby="copy-title">
   <form method="dialog"><button aria-label="Close">×</button></form>
   <h2 id="copy-title">Copy report</h2>
-  <p>Clipboard access is unavailable. Select the report and use your copy shortcut.</p>
+  <p>Clipboard access is unavailable. Use your copy shortcut on the selected text.</p>
   <pre tabindex="0" id="copy-report"></pre>
 </dialog>
 
@@ -193,6 +202,8 @@
 </dialog>
 
 <div id="toast" role="status" hidden></div>
+<script src="editor.js"></script>
+<script src="sharing.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

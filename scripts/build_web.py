@@ -46,7 +46,8 @@ def build() -> None:
     page = text("index.html").replace("<!-- LICENSES -->", html.escape(notice))
     for name, data in assets.items():
         (DEST / name).write_bytes(data)
-    for name in ("worker.js", "app.js", "style.css"):
+    scripts = ("editor.js", "sharing.js", "app.js")
+    for name in ("worker.js", *scripts, "style.css"):
         (DEST / name).write_bytes((WEB / name).read_bytes())
     (DEST / "index.html").write_bytes(page.encode())
     table = {key: base64.b64encode(data).decode("ascii") for key, data in assets.items()}
@@ -54,14 +55,10 @@ def build() -> None:
     page = page.replace(
         '<link rel="stylesheet" href="style.css">', "<style>" + text("style.css") + "</style>"
     )
-    page = page.replace(
-        '<script src="app.js"></script>',
-        '<script type="text/plain" id="runtime">'
-        + worker
-        + "</script>\n<script>"
-        + text("app.js")
-        + "</script>",
-    )
+    runtime = '<script type="text/plain" id="runtime">' + worker + "</script>\n"
+    for name in scripts:
+        inline = (runtime if name == "app.js" else "") + "<script>" + text(name) + "</script>"
+        page = page.replace(f'<script src="{name}"></script>', inline)
     target = ROOT / "output" / "JustYAML.html"
     target.parent.mkdir(exist_ok=True)
     target.write_bytes(page.encode())

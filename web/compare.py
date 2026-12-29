@@ -11,6 +11,16 @@ import justyaml
 from justyaml.scanner import decode, encoding
 
 MISSING = object()
+KEY = object()
+KINDS = {
+    bool: "boolean",
+    int: "number",
+    float: "number",
+    str: "string",
+    list: "array",
+    dict: "object",
+    type(None): "null",
+}
 
 
 class TypedText(str):
@@ -54,6 +64,8 @@ class Projection:
         self.remaining -= 1
         if self.remaining < 0 or depth > 60:
             raise ValueError("Result too large for the playground")
+        if type(obj) is str:
+            return self.charge(obj)
         if isinstance(obj, (dict, list, tuple, frozenset)):
             owner = id(obj)
             if owner in self.active:
@@ -88,19 +100,20 @@ def as_json(value):
 def kind(value):
     if isinstance(value, TypedText):
         return value.value_kind
-    return {
-        bool: "boolean",
-        int: "number",
-        float: "number",
-        str: "string",
-        list: "array",
-        dict: "object",
-        type(None): "null",
-    }[type(value)]
+    return KINDS[type(value)]
+
+
+def typed_keys(left, right, path):
+    # JSON object keys are strings. A union of the projected mappings would
+    # hide a PyYAML date or binary key with exactly the same visible spelling.
+    for key in right:
+        if isinstance(key, TypedText) and key in left:
+            yield path + (key, KEY), str(key), key
 
 
 def differences(left, right, path=()):
     if isinstance(left, dict) and isinstance(right, dict):
+        yield from typed_keys(left, right, path)
         for key in left | right:
             yield from differences(left.get(key, MISSING), right.get(key, MISSING), path + (key,))
     elif isinstance(left, list) and isinstance(right, list):
@@ -111,6 +124,8 @@ def differences(left, right, path=()):
 
 
 def label(path):
+    if path and path[-1] is KEY:
+        return label(path[:-1]) + " (key)"
     result = ""
     for key in path:
         if isinstance(key, str) and re.fullmatch(r"[A-Za-z_][\w-]*", key):
@@ -141,6 +156,16 @@ def leaves(value, path=()):
         yield path
 
 
+def key_paths(value, path=()):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield path + (key, KEY)
+            yield from key_paths(child, path + (key,))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from key_paths(child, path + (index,))
+
+
 def present(response):
     # Send JSON text to the browser so JavaScript never rounds integer identifiers.
     changed = set()
@@ -155,6 +180,7 @@ def present(response):
 
 
 def encode_results(response, changed):
+    mark_keys = any(path and path[-1] is KEY for path in changed)
     for key in ("justyaml", "pyyaml"):
         if key in response:
             value = response[key]
@@ -162,6 +188,10 @@ def encode_results(response, changed):
             response[key + "Marks"] = [
                 index for index, path in enumerate(leaves(value)) if path in changed
             ]
+            if mark_keys:
+                response[key + "KeyMarks"] = [
+                    index for index, path in enumerate(key_paths(value)) if path in changed
+                ]
     return json.dumps(response)
 
 
