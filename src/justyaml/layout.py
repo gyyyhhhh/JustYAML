@@ -20,17 +20,17 @@ class Change:
     text: str = ""
 
 
-def _line_start(text: str, offset: int) -> int:
+def line_start(text: str, offset: int) -> int:
     start = text.rfind("\n", 0, offset) + 1
     return start + int(text.startswith("\ufeff", start))
 
 
 def column(text: str, node: Node) -> int:
-    return node.start - _line_start(text, node.start)
+    return node.start - line_start(text, node.start)
 
 
 def own_line(text: str, node: Node) -> bool:
-    return not text[_line_start(text, node.start) : node.start].strip(" ")
+    return not text[line_start(text, node.start) : node.start].strip(" ")
 
 
 def indent_step(text: str, node: Node, parent: Node | None = None) -> int:
@@ -52,7 +52,7 @@ def indent_step(text: str, node: Node, parent: Node | None = None) -> int:
 
 def placement(text: str, node: Node, parent: Node | None, step: int) -> tuple[int, bool]:
     """Choose a block column and whether the first token must move down a line."""
-    left = _line_start(text, node.start)
+    left = line_start(text, node.start)
     prefix = text[left : node.start].rstrip(" \t")
     if not prefix or (
         parent
@@ -67,7 +67,7 @@ def placement(text: str, node: Node, parent: Node | None, step: int) -> tuple[in
     return (column(text, parent) + step if parent else 0), True
 
 
-def _after_line(text: str, end: int) -> int:
+def after_line(text: str, end: int) -> int:
     # A block scalar's end can already own the physical line break.
     if text[end - 1] == "\n":
         return end
@@ -80,7 +80,7 @@ def _entry_end(node: Node, index: int) -> int:
     return node.children[(index + 1) * stride - 1].end
 
 
-def _ends_in_block(node: Node) -> bool:
+def ends_in_block(node: Node) -> bool:
     while node.children:
         node = node.children[-1]
     return node.style in ("|", ">")
@@ -110,13 +110,13 @@ def insert(text: str, node: Node, index: int, token: str) -> list[Change]:
     indent = " " * column(text, node)
     if node.kind == "seq":
         token = "- " + token
-    elif node.end == len(text) and not text.endswith("\n") and _ends_in_block(node):
+    elif node.end == len(text) and not text.endswith("\n") and ends_in_block(node):
         # Appending a new line here could add an LF to a literal or folded
         # scalar. A mapping permits the new key immediately before that entry.
         index -= 1
     if index < len(starts):
         return [Change(starts[index], starts[index], token + "\n" + indent)]
-    at = _after_line(text, node.end)
+    at = after_line(text, node.end)
     line = indent + token
     return [Change(at, at, line + "\n" if text[at - 1] == "\n" else "\n" + line)]
 
@@ -161,7 +161,7 @@ def remove(text: str, node: Node, index: int) -> list[Change]:
         token = "{}" if node.kind == "map" else "[]"
         return [Change(start, end, ("  " if node.indentless else "") + token)]
 
-    left, right = _line_start(text, start), _after_line(text, end)
+    left, right = line_start(text, start), after_line(text, end)
     if text[left:start].strip(" "):
         # Compact collection such as "- a: 1\n  b: 2". Keep the outer dash.
         following = starts[index + 1]

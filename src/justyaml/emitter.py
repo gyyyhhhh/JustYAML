@@ -12,13 +12,14 @@ from copy import copy
 from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 
+from . import documents as document_edits
 from . import layout, query, serialize, source, structure
 from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError, location
 from .parser import Parser
 from .patch import Planner, quote
 from .resolver import LEGACY, Resolver, Scalar, Value, legacy_scalars, scalar
 from .scanner import MAX_DEPTH, MAX_SIZE, decode, encoding
-from .serialize import PLAIN, Style
+from .serialize import PLAIN, Multiline, Style
 from .snapshot import Snapshot
 from .source import BREAKS
 
@@ -70,11 +71,7 @@ __all__ = [
 _Default = TypeVar("_Default")
 
 
-class _NoDefault:
-    """Distinguish an omitted fallback from an explicit null."""
-
-
-_MISSING = _NoDefault()
+_MISSING = query.NoDefault()
 
 
 def encode(value: Scalar, style: str = "") -> str:
@@ -82,9 +79,16 @@ def encode(value: Scalar, style: str = "") -> str:
     return serialize.encode(value, style, MAX_SIZE)
 
 
-def dump(value: object, *, style: Style = "flow", indent: int = 2, sort_keys: bool = False) -> str:
+def dump(
+    value: object,
+    *,
+    style: Style = "flow",
+    indent: int = 2,
+    sort_keys: bool = False,
+    multiline: Multiline = "quoted",
+) -> str:
     """Serialize one value with a final LF, optionally in indented block style."""
-    return serialize.dump(value, encode, MAX_SIZE, style, indent, sort_keys)
+    return serialize.dump(value, encode, MAX_SIZE, style, indent, sort_keys, multiline=multiline)
 
 
 class Stream:
@@ -141,7 +145,7 @@ class Stream:
     def get(
         self,
         path: Sequence[Hashable],
-        default: _Default | _NoDefault = _MISSING,
+        default: _Default | query.NoDefault = _MISSING,
         *,
         document: int = 0,
         preserve_floats: bool = False,
@@ -151,12 +155,21 @@ class Stream:
         try:
             node = snapshot.node(path, document=document)
         except (KeyError, IndexError):
-            if isinstance(default, _NoDefault):
+            if isinstance(default, query.NoDefault):
                 raise
             return default
-        return query.read(
-            snapshot.text, snapshot.documents[document].root, node, preserve_floats=preserve_floats
-        )
+        return snapshot.read(node, document, preserve_floats)
+
+    def append_document(self, value: Value, *, style: Style = "block", indent: int = 2) -> None:
+        """Append a document, preserving encoding and validating every document."""
+        original = self._snapshot
+        token = dump(value, style=style, indent=indent)
+        self._commit(original, document_edits.append(original, value, token, MAX_SIZE))
+
+    def remove_document(self, document: int = -1) -> None:
+        """Remove a document by index and keep adjacent comments and separators."""
+        original = self._snapshot
+        self._commit(original, document_edits.remove(original, document, MAX_SIZE))
 
     def _planner(self, style: Style = "flow", indent: int | None = None) -> Planner:
         serialize.check_style(style)

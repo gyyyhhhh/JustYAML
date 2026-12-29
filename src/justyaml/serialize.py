@@ -66,6 +66,8 @@ def _encode_string(value: str, style: str, limit: int) -> str:
 
 
 Style = Literal["flow", "block"]
+Multiline = Literal["quoted", "block"]
+_CONTENT = re.compile(r"(?m)^(?=.)")
 
 
 def check_style(style: Style) -> None:
@@ -98,6 +100,7 @@ class Writer:
         indent: int,
         sort_keys: bool,
         style: Style,
+        multiline: Multiline,
     ) -> None:
         check_style(style)
         check_indent(indent)
@@ -107,6 +110,9 @@ class Writer:
         self.remaining = limit - 1
         self.nodes = DEFAULT_MAX_NODES
         self.block = style == "block"
+        if multiline not in ("quoted", "block"):
+            raise ValueError("multiline must be 'quoted' or 'block'")
+        self.literal = multiline == "block"
 
     def charge(self, count: int) -> None:
         self.remaining -= count
@@ -128,9 +134,30 @@ class Writer:
             return "[" + ", ".join(self.emit(v, depth + 1, 0, False) for v in obj) + "]"
         if isinstance(obj, (dict, frozenset)):
             return self.mapping(obj, depth, column, block)
+        if block and self.literal and isinstance(obj, str) and self._can_literal(obj):
+            return self._literal(obj, column)
         token = self.encode(obj)
         self.charge(len(token.encode("utf-8")) if self.block else len(token))
         return token
+
+    def _can_literal(self, value: str) -> bool:
+        if len(value) > self.remaining:
+            raise LimitError("Output size limit exceeded")
+        return "\n" in value and value.replace("\n", "").isprintable()
+
+    def _literal(self, value: str, column: int) -> str:
+        """The next sibling or final LF supplies the last physical break."""
+        body = value.removesuffix("\n")
+        chomp = "-" if not value.endswith("\n") else "+" if not body or body.endswith("\n") else ""
+        explicit = body.startswith((" ", "\n"))
+        step = min(9, self.indent) if explicit else self.indent
+        header = "|" + (str(step) if explicit else "") + chomp + "\n"
+        self.charge(len(header) + len(body.encode("utf-8")))
+        occupied = sum(1 for _ in _CONTENT.finditer(body))
+        if not occupied:
+            return header + body
+        self.charge(occupied * (column + step))
+        return header + _CONTENT.sub(" " * (column + step), body)
 
     def sequence(self, seq: Sequence[Any], depth: int, column: int) -> str:
         self.charge(2 * len(seq))  # "- " at the start of each entry.
@@ -138,7 +165,10 @@ class Writer:
         for item in seq:
             if parts:
                 parts.append(self.newline(column))
-            parts.append("- " + self.emit(item, depth + 1, column + 2, True))
+            parts.append(
+                "- "
+                + self.emit(item, depth + 1, column if isinstance(item, str) else column + 2, True)
+            )
         return "".join(parts)
 
     def mapping(
@@ -186,6 +216,7 @@ def dump(
     sort_keys: bool,
     *,
     column: int = 0,
+    multiline: Multiline = "quoted",
 ) -> str:
-    writer = Writer(encoder, limit, indent, sort_keys, style)
+    writer = Writer(encoder, limit, indent, sort_keys, style, multiline)
     return writer.emit(value, 0, column, style == "block") + "\n"

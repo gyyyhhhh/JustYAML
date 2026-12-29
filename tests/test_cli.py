@@ -278,3 +278,106 @@ def test_diff_counts_only_physical_lines(monkeypatch, capsysbinary, tmp_path):
     assert out.endswith(
         '@@ -1,2 +1,2 @@\n key: "a\u2028b\u0085c"\n-flag: YES\n+flag: "YES"\n'.encode()
     )
+
+
+def test_compat_directory(monkeypatch, capsysbinary, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for folder in [".github/workflows", ".git/private", "config", "empty"]:
+        Path(folder).mkdir(parents=True)
+    Path(".github/workflows/test.YML").write_bytes(b"mode: on\n")
+    Path(".git/private/data.yaml").write_text("[broken")
+    Path("config/a.yaml").write_text("mask: 0644\n")
+    Path("config/z.yml").write_text("clean: 2\n")
+    Path("config/skip.txt").write_text("invalid: [")
+    code, out, err = invoke(monkeypatch, capsysbinary, "--compat", "--json", ".")
+    files = json.loads(out)["files"]
+    assert code == 1 and not err
+    assert [Path(row["file"]).as_posix() for row in files] == [
+        ".github/workflows/test.YML",
+        "config/a.yaml",
+        "config/z.yml",
+    ]
+    assert files[1]["findings"][0]["kind"] == "legacy_octal"
+    assert files[1]["findings"][0]["column"] == 7
+    code, out, err = invoke(monkeypatch, capsysbinary, ".github/workflows", "--compat")
+    assert code == 1 and b"legacy_boolean" in out
+    assert invoke(monkeypatch, capsysbinary, "--compat", "config/z.yml") == (0, b"", b"")
+    assert invoke(monkeypatch, capsysbinary, "--compat", "missing")[0] == 2
+    assert invoke(monkeypatch, capsysbinary, "--validate", ".")[0] == 0
+    assert json.loads(invoke(monkeypatch, capsysbinary, "--json", "empty")[1]) == {
+        "files": [],
+        "exit_code": 0,
+    }
+    assert invoke(monkeypatch, capsysbinary, "--quote", "--in-place", ".github/workflows")[0] == 0
+    assert Path(".github/workflows/test.YML").read_bytes() == b'mode: "on"\n'
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--format", "--indent", "0"],
+        ["--sort-keys"],
+        ["--multiline", "block"],
+        ["--format", "--json"],
+        ["--format", "."],
+        ["--events", "."],
+        ["--quote", "."],
+        ["--format", "a", "b"],
+    ],
+)
+def test_format_option_errors(monkeypatch, capsysbinary, options):
+    code, out, err = invoke(monkeypatch, capsysbinary, *options)
+    assert code == 2 and not out and err
+
+
+def test_format_cli(monkeypatch, capsysbinary, tmp_path):
+    import justyaml as yaml
+    from justyaml import cli
+
+    source = tmp_path / "text.yaml"
+    raw = b'{"z":4.0,"a":{"text":"hello\\nworld"}}\r\n--- [x, 2]'
+    source.write_bytes(raw)
+    args = ["--format", "--indent", "4", "--multiline", "block", "--sort-keys", str(source)]
+    code, out, err = invoke(monkeypatch, capsysbinary, *args)
+    assert not code and not err
+    assert out == b"a:\n    text: |-\n        hello\n        world\nz: 4.0e0\n---\n- x\n- 2\n"
+    assert yaml.load_all(out) == yaml.load_all(raw)
+    assert type(yaml.load_all(out)[0]["z"]) is float
+    assert source.read_bytes() == raw
+    assert (
+        b"text: |-" in invoke(monkeypatch, capsysbinary, "--format", "--multiline", str(source))[1]
+    )
+    assert (
+        b"text: |-" in invoke(monkeypatch, capsysbinary, str(source), "--format", "--multiline")[1]
+    )
+    monkeypatch.setattr(cli, "MAX_SIZE", len(out) - 1)
+    code, out, err = invoke(monkeypatch, capsysbinary, *args)
+    assert code == 2 and not out and b"Output size" in err
+    source.write_bytes(b"x: 1\n---\n[")
+    code, out, err = invoke(monkeypatch, capsysbinary, "--format", str(source))
+    assert code == 2 and not out and err
+
+
+def test_end_of_options_is_respected(monkeypatch, capsysbinary, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("--multiline").write_bytes(b"ok")
+    assert invoke(monkeypatch, capsysbinary, "--", "--multiline", "missing")[0] == 2
+
+
+def test_directory_scan_does_not_cross_junctions(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from justyaml import cli
+
+    entry = Mock(name="directory junction")
+    entry.name = "loop"
+    entry.is_dir.return_value = True
+    entry.stat.return_value = SimpleNamespace(st_reparse_tag=123)
+    scan = Mock(side_effect=[nullcontext([entry])])
+    monkeypatch.setattr(cli.stat, "IO_REPARSE_TAG_MOUNT_POINT", 123, raising=False)
+    monkeypatch.setattr(cli.os, "scandir", scan)
+    assert cli.discover([str(tmp_path)], False) == []
+    scan.assert_called_once_with(str(tmp_path))
+    entry.stat.assert_called_once_with(follow_symlinks=False)

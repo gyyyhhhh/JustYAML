@@ -8,6 +8,7 @@ from . import query
 from .model import Document, LimitError, Node, YAMLError
 from .parser import Parser
 from .resolver import Resolver, Value, scalar
+from .scanner import encoding
 from .source import Source
 
 
@@ -41,11 +42,25 @@ class Snapshot:
         documents = parser.documents()
         if validate:
             documents = Resolver(self.text).validated(documents)
-        self.documents: tuple[Document, ...] = tuple(documents)
+        # Only editable streams retain document boundaries. Keep the public
+        # syntax nodes and the streaming loader independent of edit metadata.
+        self.bounds: list[tuple[int, int | None]] = []
+        parsed = []
+        for doc in documents:
+            parsed.append(doc)
+            self.bounds.append((parser.document_start, parser.document_end))
+        self.documents: tuple[Document, ...] = tuple(parsed)
 
     def render(self) -> str | bytes:
         """Return the current document in its original input type."""
         return self.source.raw.encode(self._encoding) if self._encoding else self.source.raw
+
+    def detectable(self, raw: str) -> str:
+        """Keep a BOM-less stream recognizable after removing its first document."""
+        if self._encoding and raw and encoding(raw[:4].encode(self._encoding)) != self._encoding:
+            # An implicit document may now start with a non-ASCII character.
+            return "---" + self.source.newline_at(0) + raw
+        return raw
 
     def candidate(self, raw: str, limit: int, *, validate: bool = False) -> Snapshot:
         # The source encoding is fixed for the lifetime of an edit. Check its

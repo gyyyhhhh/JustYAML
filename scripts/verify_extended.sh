@@ -19,11 +19,15 @@ record() {
 }
 
 record frozen-before sha256sum -c oracle/FROZEN_SHA256.txt
+record format ruff format --check src web tests scripts
+record lint ruff check src web tests scripts
+record complexity ruff check --select C901 --config lint.mccabe.max-complexity=6 src web
 record gate bash oracle/verify_all.sh
 record standalone python scripts/check_standalone.py
 record wasm python scripts/check_wasm.py
 record wheel python scripts/check_wheel.py
 record cli python -I -S -X faulthandler scripts/check_cli.py "$@"
+record wave2 python -I -S -X faulthandler scripts/check_wave2.py
 record values python -I -S -X faulthandler scripts/check_values.py
 if (( $# == 1 )); then
     record comparison python scripts/check_equivalence.py "$1"

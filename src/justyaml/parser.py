@@ -72,6 +72,7 @@ class Parser(FlowParser):
                 self.end_line()
                 need_marker = False
                 continue
+            self.document_start = self.i
             doc = self._document(need_marker)
             need_marker = not doc.explicit_end
             yield doc
@@ -88,6 +89,7 @@ class Parser(FlowParser):
             self.i += 3
         root = self.block(-1, "marker" if start else "root", 0)
         end = self.marker("...")
+        self.document_end = self.i if end else None
         if end:
             self.i += 3
             self.end_line()

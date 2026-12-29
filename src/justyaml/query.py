@@ -69,3 +69,7 @@ def read(text: str, root: Node, node: Node, *, preserve_floats: bool = False) ->
     if node.kind == "scalar":
         return scalar(node, text, preserve_floats=preserve_floats)
     return _Selection(text, root, preserve_floats=preserve_floats).resolve(node).value
+
+
+class NoDefault:
+    """Distinguish an omitted fallback from an explicit null."""

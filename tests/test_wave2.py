@@ -105,3 +105,31 @@ def test_timestamp_types_are_differences():
     data = json.loads(browser["compare"]("time: 2026-01-01T10:30:00Z\ndate: 2026-01-01\n"))
     assert [row[2][1] for row in data["rows"]] == ["datetime", "date"]
     assert data["justyamlMarks"] == data["pyyamlMarks"] == [0, 1]
+
+
+def test_compatibility_audit_finds_yaml11_hazards():
+    findings = justyaml.audit_compat("yes: 0644\nratio: 1:30\ndate: 2026-01-01\n<<: *defaults\n")
+    assert [(item.kind, item.value) for item in findings] == [
+        ("legacy_boolean", "yes"),
+        ("legacy_octal", "0644"),
+        ("sexagesimal", "1:30"),
+        ("implicit_timestamp", "2026-01-01"),
+        ("merge_key", "<<"),
+    ]
+    assert justyaml.audit_compat("yes", checks={"legacy_boolean"})[0].kind == "legacy_boolean"
+
+
+@pytest.mark.parametrize("value", ["a\nb", "a\nb\n", "a\nb\n\n", "  a\n  b"])
+def test_multiline_block_dump_roundtrips(value):
+    rendered = justyaml.dump({"text": value}, style="block", multiline="block")
+    assert justyaml.load(rendered) == {"text": value}
+
+
+def test_document_append_and_remove_preserve_stream_shape():
+    tree = justyaml.parse("first: 1\r\n")
+    tree.append_document({"second": "two"})
+    assert tree.render() == "first: 1\r\n---\r\nsecond: two\r\n"
+    tree.remove_document(0)
+    assert justyaml.load_all(tree) == [{"second": "two"}]
+    tree.remove_document()
+    assert justyaml.load_all(tree) == []

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 
+from .compat import CompatWarning
+from .compat import warnings as compat_warnings
 from .emitter import Stream, dump, parse
 from .model import Document, DuplicateKeyError, LimitError, Node, YAMLError
 from .parser import Parser
@@ -20,6 +22,7 @@ from .scanner import decode
 
 __all__ = [
     "AuditWarning",
+    "CompatWarning",
     "Document",
     "DuplicateKeyError",
     "LimitError",
@@ -29,6 +32,7 @@ __all__ = [
     "Value",
     "YAMLError",
     "audit",
+    "audit_compat",
     "dump",
     "events",
     "iter_load",
@@ -117,3 +121,11 @@ def audit(data: str | bytes | Stream) -> list[AuditWarning]:
     """Find unquoted scalars that YAML 1.1 may resolve as booleans."""
     text, documents = _documents(data)
     return list(warnings(documents, text))
+
+
+def audit_compat(
+    data: str | bytes | Stream, *, checks: Iterable[str] | None = None
+) -> list[CompatWarning]:
+    """Find YAML 1.1 constructs that change meaning under YAML 1.2 Core."""
+    text, documents = _documents(data)
+    return list(compat_warnings(documents, text, checks))

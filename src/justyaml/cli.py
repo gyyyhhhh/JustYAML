@@ -14,8 +14,58 @@ from collections.abc import Hashable
 from pathlib import Path
 from typing import cast
 
-from . import LimitError, Stream, Value, load_all
+from . import LimitError, Stream, Value, dump, iter_load, load_all
 from .scanner import MAX_SIZE
+from .serialize import Multiline
+
+
+def _files(folder: Path) -> list[str]:
+    """Visit regular YAML files. Do not follow directory or file links."""
+    result = []
+    pending = [str(folder)]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for item in entries:
+                if item.is_dir(follow_symlinks=False) and item.name.lower() != ".git":
+                    # On Windows a junction is a directory even with follow_symlinks=False.
+                    info = item.stat(follow_symlinks=False)
+                    if getattr(info, "st_reparse_tag", 0) != getattr(
+                        stat, "IO_REPARSE_TAG_MOUNT_POINT", -1
+                    ):
+                        pending.append(item.path)
+                elif item.name.lower().endswith((".yaml", ".yml")) and item.is_file(
+                    follow_symlinks=False
+                ):
+                    result.append(item.path)
+    return result
+
+
+def discover(paths: list[str], single: bool) -> list[str]:
+    """Sort each directory lexically while respecting explicit argument order."""
+    expanded = []
+    for path in paths:
+        if path != "-" and Path(path).is_dir():
+            if single:
+                raise ValueError("use one file or standard input for conversion")
+            expanded.extend(sorted(_files(Path(path))))
+        else:
+            expanded.append(path)
+    return expanded
+
+
+def format_stream(data: bytes, indent: int, multiline: Multiline, sort_keys: bool) -> bytes:
+    """Bound the complete UTF-8 stream before handing any output to stdout."""
+    output = bytearray()
+    for value in iter_load(data, preserve_floats=True):
+        token = dump(
+            value, style="block", indent=indent, multiline=multiline, sort_keys=sort_keys
+        ).encode()
+        if output:
+            output.extend(b"---\n")
+        if len(output) + len(token) > MAX_SIZE:
+            raise LimitError("Output size limit exceeded")
+        output.extend(token)
+    return bytes(output)
 
 
 def read(path: str) -> bytes:
