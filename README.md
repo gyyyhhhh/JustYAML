@@ -7,26 +7,24 @@ Read YAML 1.2 Core values, audit YAML 1.1 compatibility and edit configuration f
 [![Dependencies](https://img.shields.io/badge/dependencies-0-161614)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-55544d)](LICENSE)
 
-[Guide and trade-offs](docs/TRADE_OFFS.md) · [Verification report](FINAL_VERIFICATION_REPORT.md) · [Published playground](https://gyyyhhhh.github.io/JustYAML/) · [Published releases](https://github.com/gyyyhhhh/JustYAML/releases)
-
-> **Wave 2 is a local build.** Its package metadata stays at `0.1.0` under the frozen release contract. The published `v0.1.0` tag identifies the earlier `fb5445d` baseline. Use this checkout or its bundled wheel and HTML for the features below.
+[Live playground](https://gyyyhhhh.github.io/JustYAML/) · [Releases](https://github.com/gyyyhhhh/JustYAML/releases) · [Guide and trade-offs](docs/TRADE_OFFS.md) · [Verification report](FINAL_VERIFICATION_REPORT.md)
 
 ![JustYAML Playground showing the three paths where PyYAML reads NO, yes and on as booleans](docs/assets/playground.png)
 
 ## Try it
 
-Open `output/JustYAML.html` from the delivery archive. The comparison runs offline in a browser worker. The **Types** example shows why a date and a string can look identical in JSON. Select a path to inspect the original types or copy the differences as Markdown or JSON.
+Open the [live browser playground](https://gyyyhhhh.github.io/JustYAML/) (or download the self-contained offline `JustYAML.html` from [Releases](https://github.com/gyyyhhhh/JustYAML/releases/tag/v0.1.0-wave2)). The comparison runs locally in a Pyodide Web Worker with zero external requests — try the **Types** example to see why a date and a string can look identical in JSON, switch light/dark themes, share snapshots via `#s=` URL fragments, or copy differences as Markdown/JSON.
 
-To use the library, install from this directory in a fresh virtual environment. If the published build is already installed, use `--force-reinstall` because both builds have the same version number.
+Install the pure-Python wheel from the [`v0.1.0-wave2` release](https://github.com/gyyyhhhh/JustYAML/releases/tag/v0.1.0-wave2) or directly from a checkout (package metadata remains `0.1.0` under the frozen release contract; pass `--force-reinstall` if upgrading from the earlier `v0.1.0` build):
+
+```sh
+python -m pip install --no-deps https://github.com/gyyyhhhh/JustYAML/releases/download/v0.1.0-wave2/justyaml-0.1.0-py3-none-any.whl
+```
+
+Or install directly from this repository:
 
 ```sh
 python -m pip install --no-deps .
-```
-
-The archive also includes a wheel for offline installation.
-
-```sh
-python -m pip install --no-index --no-deps dist/justyaml-0.1.0-py3-none-any.whl
 ```
 
 ## Find values that change meaning
