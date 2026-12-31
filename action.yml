@@ -1,0 +1,51 @@
+name: JustYAML Audit & Validate
+description: Audit YAML files for YAML 1.1 hazards and validate strict YAML 1.2 Core syntax with zero dependencies.
+author: gyyyhhhh
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  paths:
+    description: Space-separated YAML files or directories to scan recursively.
+    required: false
+    default: "."
+  mode:
+    description: Check mode — compat (5 YAML 1.1 hazards), audit (legacy booleans only), or validate (strict YAML 1.2 Core).
+    required: false
+    default: compat
+  fail-on-findings:
+    description: Fail the workflow when compatibility or boolean findings are reported (syntax and duplicate-key errors always fail).
+    required: false
+    default: "true"
+  python-version:
+    description: Python version (3.10 or newer) used to run JustYAML.
+    required: false
+    default: "3.12"
+
+outputs:
+  findings-count:
+    description: Total number of compatibility or legacy-boolean findings.
+    value: ${{ steps.justyaml.outputs.findings-count }}
+  errors-count:
+    description: Total number of files with YAML syntax, duplicate-key, or I/O errors.
+    value: ${{ steps.justyaml.outputs.errors-count }}
+  files-checked:
+    description: Total number of YAML files checked.
+    value: ${{ steps.justyaml.outputs.files-checked }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - id: justyaml
+      shell: bash
+      env:
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        JUSTYAML_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        PYTHONPATH="${JUSTYAML_ACTION_PATH}/src" python "${JUSTYAML_ACTION_PATH}/.github/scripts/action_audit.py"

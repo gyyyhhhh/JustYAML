@@ -1,0 +1,20 @@
+- id: justyaml-compat
+  name: JustYAML YAML 1.1 compatibility audit
+  description: Flag YAML 1.1 hazards (booleans, octals, sexagesimals, timestamps, merge keys) and syntax or duplicate-key errors.
+  entry: python -m justyaml --compat
+  language: python
+  types: [yaml]
+
+- id: justyaml-validate
+  name: JustYAML strict YAML 1.2 validation
+  description: Validate YAML 1.2 Core syntax, duplicate keys, and alias expansion limits.
+  entry: python -m justyaml --validate
+  language: python
+  types: [yaml]
+
+- id: justyaml-quote
+  name: JustYAML quote legacy YAML 1.1 booleans
+  description: Atomically wrap unquoted YAML 1.1 boolean words in double quotes while preserving comments and line endings.
+  entry: python -m justyaml --quote --in-place
+  language: python
+  types: [yaml]
