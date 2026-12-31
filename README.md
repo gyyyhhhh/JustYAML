@@ -2,13 +2,14 @@
 
 Pure-Python, zero-dependency **YAML 1.2 Core** parser, byte-exact round-trip editor, and YAML 1.1 hazard auditor — **8.3× faster than PyYAML** in pure Python.
 
+[![PyPI](https://img.shields.io/pypi/v/justyaml?color=161614)](https://pypi.org/project/justyaml/)
 [![YAML test suite](https://img.shields.io/badge/yaml--test--suite-402%2F402-161614)](FINAL_VERIFICATION_REPORT.md)
 [![Branch coverage](https://img.shields.io/badge/coverage-100%25%20branch-1d7a4c)](FINAL_VERIFICATION_REPORT.md)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-161614)](pyproject.toml)
 [![Python](https://img.shields.io/badge/python-3.10--3.15-55544d)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-55544d)](LICENSE)
 
-[**▶ Live WASM Playground**](https://gyyyhhhh.github.io/JustYAML/) · [**⚡ Try 5 YAML 1.1 Traps Live**](https://gyyyhhhh.github.io/JustYAML/#s=LYw_awJBFMT79ykGBYuQyJ2KxcMmTaok1hKCbO7Gy8K6t3m7K_jt3SIwzfz5zRJv_kacXj_e0a97FHMpw0fMkbj4QBnmGovdFZ9HWcxxofhKNf8-I9UQzsa_yly-JXByw_1czE8TTRsviXb1Ofs5ZkW33-1krOZK84pet50YA13mqNh0m_1L1zfJyIuroTRk9dNKAYztlS3YSqbd_EBt6eGgePpfRHelwiUvDw) · [Releases](https://github.com/gyyyhhhh/JustYAML/releases) · [Guide & Trade-offs](docs/TRADE_OFFS.md) · [Verification Report](FINAL_VERIFICATION_REPORT.md)
+[**▶ Live WASM Playground**](https://gyyyhhhh.github.io/JustYAML/) · [**⚡ Try 5 YAML 1.1 Traps Live**](https://gyyyhhhh.github.io/JustYAML/#s=LYw_awJBFMT79ykGBYuQyJ2KxcMmTaok1hKCbO7Gy8K6t3m7K_jt3SIwzfz5zRJv_kacXj_e0a97FHMpw0fMkbj4QBnmGovdFZ9HWcxxofhKNf8-I9UQzsa_yly-JXByw_1czE8TTRsviXb1Ofs5ZkW33-1krOZK84pet50YA13mqNh0m_1L1zfJyIuroTRk9dNKAYztlS3YSqbd_EBt6eGgePpfRHelwiUvDw) · [PyPI](https://pypi.org/project/justyaml/) · [Releases](https://github.com/gyyyhhhh/JustYAML/releases) · [Guide & Trade-offs](docs/TRADE_OFFS.md) · [Verification Report](FINAL_VERIFICATION_REPORT.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/playground-dark.png">
@@ -51,13 +52,7 @@ Most Python services still parse configs with PyYAML's YAML 1.1 `SafeLoader`, wh
 Requires Python 3.10+ with **zero runtime dependencies**:
 
 ```sh
-python -m pip install --no-deps https://github.com/gyyyhhhh/JustYAML/releases/download/v0.1.0-wave2.1/justyaml-0.1.0-py3-none-any.whl
-```
-
-Or install from a local checkout:
-
-```sh
-python -m pip install --no-deps .
+pip install justyaml
 ```
 
 Or download the self-contained offline [`JustYAML.html`](https://github.com/gyyyhhhh/JustYAML/releases/latest) and open it directly in any browser with zero network access.
