@@ -131,7 +131,7 @@ Directory scans traverse `.yml`/`.yaml` files in lexical order (including `.gith
 ### GitHub Actions (zero setup, PR inline annotations)
 
 ```yaml
-- uses: gyyyhhhh/JustYAML@v0.1.0-wave2.1
+- uses: gyyyhhhh/JustYAML@v0.1
   with:
     paths: .github/workflows manifests
     mode: compat            # compat | audit | validate
@@ -147,7 +147,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/gyyyhhhh/JustYAML
-    rev: v0.1.0-wave2.1
+    rev: v0.1
     hooks:
       - id: justyaml-compat    # or justyaml-validate / justyaml-quote
 ```

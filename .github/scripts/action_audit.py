@@ -119,9 +119,14 @@ def main() -> int:
         print(f"::error title=JustYAML configuration error::{_escape_data(str(exc))}")
         return 2
 
+    env = dict(os.environ)
+    src_dir = str(Path(__file__).resolve().parents[2] / "src")
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
     proc = subprocess.run(
         [sys.executable, "-m", "justyaml", *args],
         check=False,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
